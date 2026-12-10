@@ -15,6 +15,7 @@ pub mod ghrepo;
 pub mod home;
 pub mod leftout;
 pub mod machine;
+pub mod models;
 pub mod query;
 pub mod rules;
 pub mod secrets;

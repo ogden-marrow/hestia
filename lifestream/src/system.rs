@@ -1,7 +1,7 @@
 //! What is running right now: timers, services, models, GPU, pipeline progress.
 //! Read-only and fast (a few ms); the screen polls it from a background thread.
 
-use crate::{bundle, semantic};
+use crate::{bundle, models, semantic};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +12,7 @@ pub const UNITS: &[(&str, &str)] = &[
     ("lifestream-nightly.service", "overnight scan + suggestions"),
     ("lifestream-morning.timer", "morning notification timer"),
     ("hestia-watch.timer", "capture watcher timer"),
+    ("hestia-models.socket", "on-device models (start when needed)"),
     ("hestia-tray.service", "menu bar icon"),
 ];
 
@@ -44,6 +45,12 @@ pub struct Gpu {
 pub struct Status {
     pub units: Vec<Unit>,
     pub ollama_up: bool,
+    /// Hestia's own runtime starts only when needed (so "not running" is normal, not a fault)
+    pub models_on_demand: bool,
+    /// plain sentence: Ollama is not installed (slice 2 will bundle the runtime)
+    pub models_missing: Option<String>,
+    /// plain sentence: a job is waiting for the graphics card
+    pub waiting_for_gpu: Option<String>,
     pub installed: Vec<(String, f64)>, // name, GB
     pub loaded: Vec<Loaded>,
     pub gpu: Option<Gpu>,
@@ -89,9 +96,11 @@ fn units() -> Vec<Unit> {
         .collect()
 }
 
-fn get_json(path: &str) -> Option<serde_json::Value> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(800)).build();
-    agent.get(&format!("{}{path}", semantic::DEFAULT_HOST)).call().ok()?.into_json().ok()
+/// Asked through the runtime's back door (`models::probe_host`) so looking never starts it.
+fn get_json(host: &str, path: &str) -> Option<serde_json::Value> {
+    semantic::ensure_local(host).ok()?;
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(800)).redirects(0).build();
+    agent.get(&format!("{}{path}", host.trim_end_matches('/'))).call().ok()?.into_json().ok()
 }
 
 fn gpu() -> Option<Gpu> {
@@ -120,8 +129,10 @@ fn newest_shard(stream: &Path) -> Option<SystemTime> {
 }
 
 pub fn gather(recs: &[crate::Record], stream: &Path) -> Status {
-    let ps = get_json("/api/ps");
-    let tags = get_json("/api/tags");
+    let model_host = models::host();
+    let probe = models::probe_host(&model_host);
+    let ps = get_json(&probe, "/api/ps");
+    let tags = get_json(&probe, "/api/tags");
     let loaded = ps.as_ref().and_then(|v| v["models"].as_array().cloned()).unwrap_or_default().iter()
         .map(|m| Loaded {
             name: m["name"].as_str().unwrap_or("?").to_string(),
@@ -139,6 +150,9 @@ pub fn gather(recs: &[crate::Record], stream: &Path) -> Status {
     Status {
         units: units(),
         ollama_up: ps.is_some(),
+        models_on_demand: model_host.trim_end_matches('/') == models::DEFAULT_HOST,
+        models_missing: (model_host.trim_end_matches('/') == models::DEFAULT_HOST && ps.is_none() && !models::runtime_installed()).then(|| models::NO_RUNTIME.to_string()),
+        waiting_for_gpu: models::waiting(&dir),
         installed,
         loaded,
         gpu: gpu(),

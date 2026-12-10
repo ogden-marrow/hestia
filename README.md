@@ -96,7 +96,7 @@ Hestia itself. The same extension can keep a text-only clipboard history; it is 
 
 Requirements: Linux with systemd, GNOME Shell 50 or newer for the launcher extension (the app itself
 runs anywhere Rune does), and a Rust toolchain if you build from source. [Ollama](https://ollama.com) is
-optional and only needed for meaning search and the local model tier.
+optional and only needed for meaning search and the local model tier; Hestia runs its own private instance of it (its own port and model folder, started only when needed), so it never disturbs another Ollama you use.
 
 From a release tarball (no compiler needed). Check the download first:
 

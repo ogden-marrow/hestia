@@ -62,10 +62,12 @@ enum Cmd {
     Embed {
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long, default_value = lifestream::semantic::DEFAULT_HOST)]
-        host: String,
-        #[arg(long, default_value = lifestream::semantic::DEFAULT_MODEL)]
-        model: String,
+        /// the model host (default: `model_host=` in the settings, else Hestia's own runtime on 127.0.0.1:11436)
+        #[arg(long)]
+        host: Option<String>,
+        /// the embedding model (default: `embed_model=` in the settings)
+        #[arg(long)]
+        model: Option<String>,
         /// also embed derived files such as thumbnails
         #[arg(long)]
         all: bool,
@@ -77,17 +79,25 @@ enum Cmd {
         limit: usize,
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long, default_value = lifestream::semantic::DEFAULT_HOST)]
-        host: String,
-        #[arg(long, default_value = lifestream::semantic::DEFAULT_MODEL)]
-        model: String,
+        /// the model host (default: `model_host=` in the settings, else Hestia's own runtime on 127.0.0.1:11436)
+        #[arg(long)]
+        host: Option<String>,
+        /// the embedding model (default: `embed_model=` in the settings)
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Ask both local models what each unclassified folder is (cached; run after a scan)
     Suggest {
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long, default_value = semantic::DEFAULT_HOST)]
-        host: String,
+        /// the model host (default: `model_host=` in the settings, else Hestia's own runtime on 127.0.0.1:11436)
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Hestia's own on-device models: `status` (one JSON line) and `pull NAME` (one JSON line per step). Contract in lifestream/README.md.
+    Models {
+        #[command(subcommand)]
+        what: ModelsCmd,
     },
     /// Show the directory tree (tree.toml); --apply creates its folders
     Tree {
@@ -227,6 +237,17 @@ enum FolderCmd {
 }
 
 #[derive(Subcommand)]
+enum ModelsCmd {
+    /// One JSON line: where the models are, whether they are up, and plain sentences for what is wrong or waiting
+    Status {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Download one model into Hestia's own runtime (only models on Hestia's list or chosen in the settings)
+    Pull { name: String },
+}
+
+#[derive(Subcommand)]
 enum UpdateCmd {
     /// Is there a newer Hestia? One JSON line: installed, available, newer, changes, source, checked_at, error
     Check {
@@ -335,7 +356,19 @@ enum ViewsCmd {
     },
 }
 
-fn main() -> Result<()> {
+/// A job that waits for the graphics card is not a failure: it says so in plain words and exits 75 ("try again later").
+fn main() {
+    if let Err(e) = run() {
+        if lifestream::models::is_deferred(&e) {
+            eprintln!("{e}");
+            std::process::exit(75);
+        }
+        eprintln!("Error: {e:?}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let cmd = Cli::parse().cmd;
     match cmd {
         Cmd::Tree { tree, apply, r#move } => lifestream::tree::cmd_tree(tree, apply, r#move),
@@ -351,6 +384,17 @@ fn main() -> Result<()> {
                 FolderCmd::New { path } => lifestream::tree::cmd_folder_new(&path, &stream),
             }
         }
+        Cmd::Models { what } => match what {
+            ModelsCmd::Status { out } => {
+                let dir = stream_dir(out)?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                println!("{}", lifestream::models::status_json(&lifestream::models::host(), &dir));
+                Ok(())
+            }
+            ModelsCmd::Pull { name } => {
+                let settings = std::fs::read_to_string(home()?.join(".config/hestia/settings")).ok();
+                lifestream::models::pull(&name, &lifestream::models::host_from(settings.as_deref()), settings.as_deref(), &mut std::io::stdout())
+            }
+        },
         Cmd::Update { what } => {
             let mut out = std::io::stdout();
             let ok = match what {
@@ -517,7 +561,7 @@ fn main() -> Result<()> {
             let tree_path = lifestream::query::find_up("tree.toml");
             let tree = tree_path.as_ref().and_then(|p| lifestream::tree::Tree::load(p).ok());
             let domains = lifestream::domains::load(tree_path.as_ref().and_then(|p| p.parent()).map(|r| r.join("domains")).as_deref())?;
-            lifestream::bundle::run(&load_all(&stream)?, &dir, &host, &lifestream::bundle::taxonomy(tree.as_ref(), &domains))
+            lifestream::bundle::run(&load_all(&stream)?, &dir, &host.unwrap_or_else(lifestream::models::host), &lifestream::bundle::taxonomy(tree.as_ref(), &domains))
         }
         Cmd::Find { text, tag, kind, year, status, limit, out } => {
             let recs = load_all(&stream_dir(out)?)?;
@@ -536,7 +580,7 @@ fn main() -> Result<()> {
             let stream = stream_dir(out)?;
             let recs = load_all(&stream)?;
             let dir = stream.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| stream.clone());
-            lifestream::semantic::embed(&recs, &dir, &host, &model, all)
+            lifestream::semantic::embed(&recs, &dir, &host.unwrap_or_else(lifestream::models::host), &model.unwrap_or_else(lifestream::models::embed_model), all)
         }
         Cmd::Ask { text, limit, out, host, model } => {
             if text.is_empty() {
@@ -545,7 +589,7 @@ fn main() -> Result<()> {
             let stream = stream_dir(out)?;
             let recs = load_all(&stream)?;
             let dir = stream.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| stream.clone());
-            lifestream::semantic::ask(&recs, &dir, &host, &model, &text.join(" "), limit)
+            lifestream::semantic::ask(&recs, &dir, &host.unwrap_or_else(lifestream::models::host), &model.unwrap_or_else(lifestream::models::embed_model), &text.join(" "), limit)
         }
         Cmd::Views { cmd } => match cmd {
             ViewsCmd::List { dir, out } => {

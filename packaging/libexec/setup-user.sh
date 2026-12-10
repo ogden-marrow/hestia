@@ -37,6 +37,10 @@ for f in "$libexec"/systemd/*; do
 done
 systemctl --user daemon-reload
 systemctl --user enable --now hestia-tray.service
+# Hestia's own on-device model runtime starts only when something asks for it: enabling the socket listens on 127.0.0.1:11436 and
+# nothing else. (The system Ollama, its port 11434 and its models are never touched.) A changed unit file restarts the socket.
+systemctl --user enable hestia-models.socket
+case "$changed" in *" hestia-models.socket "*) systemctl --user restart hestia-models.socket ;; *) systemctl --user start hestia-models.socket ;; esac
 # Each timer is enabled and started. Restarted only when its unit file changed: a running timer keeps its old schedule until
 # restarted, and restarting one whose file is the same would only reset its countdown (an update must not disturb the backup).
 for t in lifestream-nightly.timer lifestream-morning.timer hestia-watch.timer hestia-rehearse.timer; do
