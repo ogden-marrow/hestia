@@ -464,8 +464,7 @@ mod tests {
     /// Thousands of files cost what the screen shows (measured: 5,000 rows took 2.6 s and 25,000 layout nodes before windowing).
     #[test]
     fn a_five_thousand_row_tree_builds_only_what_is_in_view() {
-        let mut st = State::default();
-        st.tree_rows = (0..5000).map(|i| Row { path: PathBuf::from(format!("/h/big/file-{i}.txt")), name: format!("file-{i}.txt"), depth: 1, is_dir: false, open: false, size: 1, modified: String::new(), kind: String::new() }).collect();
+        let st = State { tree_rows: (0..5000).map(|i| Row { path: PathBuf::from(format!("/h/big/file-{i}.txt")), name: format!("file-{i}.txt"), depth: 1, is_dir: false, open: false, size: 1, modified: String::new(), kind: String::new() }).collect(), ..State::default() };
         let mut rt = rune::Runtime::new(st, |s: &State, _: &mut rune::Cx<State>| crate::design::page(&s.design, 900.0, panel(s)), (1100.0, 700.0), rune::Env { system_dark: true, scale: 1.0 });
         rt.frame(0.0);
         let built = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tr-"))).count();
