@@ -9,6 +9,7 @@ pub mod answers;
 pub mod auth;
 pub mod backup;
 pub mod bundle;
+pub mod coverage;
 pub mod deny;
 pub mod domains;
 pub mod feed;
