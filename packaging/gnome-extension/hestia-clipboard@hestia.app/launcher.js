@@ -282,8 +282,11 @@ export class Launcher {
                 if (gicon) return new St.Icon({gicon, icon_size: size});
             } catch (_e) { /* fall through */ }
         }
-        const name = {clip: 'edit-paste-symbolic', file: 'text-x-generic-symbolic', screen: 'user-home-symbolic'}[h.kind] ?? 'system-run-symbolic';
-        return new St.Icon({icon_name: name, icon_size: size, style: `color: ${this._c.dim};`});
+        const name = {clip: 'edit-paste-symbolic', file: 'text-x-generic-symbolic', screen: 'user-home-symbolic'}[h.kind];
+        // one 28px slot for every row: an app without an icon gets a neutral rounded square, so labels stay aligned
+        const slot = new St.Bin({style: `width: ${size}px; height: ${size}px; border-radius: 7px; background-color: ${this._c.line};`, y_align: Clutter.ActorAlign.CENTER});
+        slot.set_child(new St.Icon({icon_name: name ?? 'application-x-executable-symbolic', icon_size: 16, style: `color: ${this._c.dim};`}));
+        return slot;
     }
 
     _render() {
