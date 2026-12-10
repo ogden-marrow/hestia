@@ -477,10 +477,13 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             .child(text(status_text).font(style(&d, type_::LABEL)).color(if matches!(s.backup, backup::Verdict::NeedsYou { .. }) { d.danger() } else { t.text_secondary })));
 
     // The status strip is only for what is happening or what just happened (press to dismiss); at rest there is none.
-    let footer = (s.jobs.any() || !s.msg.is_empty()).then(|| row().w_full().h(d.size(24.0)).px(pad).center_y().fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.card_border)
-        .child(text(format!("{}{}", if s.jobs.any() { "●  " } else { "" }, s.msg)).key("status").font(style(&d, type_::LABEL)).color(acc).grow(1.0).shrink().min_w(0.0).truncate()
-            .on_press(|s: &mut State| if !s.jobs.any() { s.msg.clear() })));
+    // A failure looks like one (danger colour, a mark, wraps to be read whole) and stays until you dismiss it.
+    let bad = !s.jobs.any() && is_error(&s.msg);
+    let footer = (s.jobs.any() || !s.msg.is_empty()).then(|| row().w_full().min_h(d.size(24.0)).px(pad).py(if bad { d.gap() } else { 0.0 }).gap(d.gap()).center_y().fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], if bad { d.danger() } else { t.card_border })
+        .child(text(format!("{}{}", if s.jobs.any() { "●  " } else if bad { "⚠  " } else { "" }, s.msg)).key("status").font(style(&d, type_::LABEL)).color(if bad { d.danger() } else { acc }).grow(1.0).shrink().min_w(0.0)
+            .wrap_anywhere().on_press(|s: &mut State| if !s.jobs.any() { s.msg.clear() }))
+        .children(bad.then(|| text("Dismiss".to_string()).key("status-dismiss").font(style(&d, type_::LABEL)).color(t.text_secondary).on_press(|s: &mut State| s.msg.clear()))));
 
     let views = sidebar::panel(s);
 
@@ -601,7 +604,19 @@ fn system_panel(s: &State) -> El {
 }
 
 /// Ctrl+, opens Settings and Ctrl+F opens Search, from anywhere; arrow keys move through time on the time view.
+/// Whether a status message reports a failure: those are red and stay until dismissed.
+pub(crate) fn is_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["couldn't", "could not", "can't", "cannot", "not saved", "failed", "does not exist", "no stream", "isn't", "is not", "didn't", "nothing was put back", "refused", "unable"]
+        .iter().any(|w| m.contains(w))
+}
+
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Esc backs out of a confirmation before anything else
+    if matches!(ev.key, Key::Escape) && s.confirm_move {
+        s.confirm_move = false;
+        return true;
+    }
     if ev.is_command(',') {
         s.go_pane(Pane::Settings);
         return true;

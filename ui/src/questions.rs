@@ -95,6 +95,14 @@ pub fn button<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: String,
         .child(text(label).font(style(d, type_::LABEL)).color(if primary { d.on_accent() } else { t.text }))
 }
 
+/// A destructive or outward action: danger colour, never the accent, so it cannot pass for an ordinary primary.
+pub fn danger_button<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: String, press: F) -> El {
+    row().key(key.to_string()).h(d.row_h()).px(d.pad()).center_y().radius(d.r(tok::radius::SM))
+        .fill(d.danger().alpha(0.14)).border(1.0, d.danger())
+        .on_press(press)
+        .child(text(label).font(style(d, type_::LABEL)).color(d.danger()))
+}
+
 /// The screen's one primary action: accent fill, the tall hit target.
 pub fn primary<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: &str, press: F) -> El {
     row().key(key.to_string()).h(crate::design::hit::PRIMARY).px(d.pad() + crate::design::space::XS).center_y().radius(d.r(tok::radius::SM))
