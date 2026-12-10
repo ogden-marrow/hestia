@@ -413,13 +413,12 @@ pub fn open(item: &Item, counts: &mut HashMap<String, u32>) -> Result<(), String
             crate::launcher::launch(&app, counts)
         }
         Open::Steam(id) => {
-            let out = std::process::Command::new("gio").arg("open").arg(format!("steam://rungameid/{id}")).stdin(std::process::Stdio::null()).output()
-                .map_err(|e| format!("Couldn't open {}: gio is not available ({e})", item.name))?;
-            if out.status.success() {
-                *counts.entry(item.id.clone()).or_default() += 1;
-                Ok(())
-            } else {
-                Err(format!("Couldn't open {}: is Steam installed?", item.name))
+            match crate::launcher::run_detached(std::process::Command::new("gio").arg("open").arg(format!("steam://rungameid/{id}"))) {
+                Ok(()) => {
+                    *counts.entry(item.id.clone()).or_default() += 1;
+                    Ok(())
+                }
+                Err(_) => Err(format!("Couldn't open {}: is Steam installed?", item.name)),
             }
         }
     }
