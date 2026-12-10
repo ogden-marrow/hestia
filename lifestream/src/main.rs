@@ -147,6 +147,17 @@ enum Cmd {
         #[arg(long, default_value_t = lifestream::leftout::DEFAULT_LIMIT)]
         limit: usize,
     },
+    /// What matters on this computer and is not in the capture list (shell files, git config, settings of installed apps, fonts,
+    /// Steam library list), one JSON object per line, then a summary. Read-only, always exit 0; never names a private path.
+    /// Contract in lifestream/README.md.
+    Coverage {
+        /// the home folder to look at (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// accepted so every reader takes the same flag; coverage reads the capture list, not the data folder
+        #[arg(long)]
+        share: Option<PathBuf>,
+    },
     /// Rename or create one folder, or move several things at once, journaled so `file --undo` can take it back. One JSON line; exit 1 with a "failed" event if refused.
     Folder {
         #[command(subcommand)]
@@ -342,6 +353,7 @@ fn main() -> Result<()> {
         Cmd::File { tree, out, manifest, apply, undo, batch } => lifestream::tree::cmd_file(tree, &stream_dir(out)?, manifest, apply, undo, batch),
         Cmd::BackupState { share, notify } => lifestream::backup::cmd(share, notify),
         Cmd::LeftOut { share, limit } => lifestream::leftout::cmd(share, limit),
+        Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
         Cmd::Feed { since, limit, out } => lifestream::feed::cmd_feed(since, limit, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;
