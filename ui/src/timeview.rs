@@ -95,7 +95,7 @@ pub fn panel(s: &State) -> El {
                 .child(text(count.to_string()).font(style(&d, type_::MONO_CAPTION)).color(t.text_secondary)),
         );
     }
-    let ruler = col().w(190.0).py(d.gap()).side(&d).border_sides([0.0, 0.0, 0.0, 1.0], t.card_border)
+    let ruler = col().w(d.size(190.0)).py(d.gap()).side(&d).border_sides([0.0, 0.0, 0.0, 1.0], t.card_border)
         .child(text("Go back in time").font(style(&d, type_::SECTION)).color(t.text_secondary).px(d.item_px()).py(d.gap()))
         .child(col().w_full().scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0).child(ruler));
 

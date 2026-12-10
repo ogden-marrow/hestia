@@ -52,7 +52,7 @@ pub fn panels(s: &State) -> Vec<El> {
                     .child(text(if work { "not saved yet".to_string() } else { c.when.clone() }).font(style(&d, type_::LABEL)).color(t.text_secondary).truncate())),
         );
     }
-    let commits = col().w(250.0).shrink().min_w(200.0).padding(d.gap()).gap(d.gap()).panel(&d)
+    let commits = col().w(d.size(250.0)).shrink().min_w(d.size(200.0)).padding(d.gap()).gap(d.gap()).panel(&d)
         .child(text("Saves".to_string()).font(style(&d, type_::SECTION)).color(t.text_secondary).truncate())
         .child(col().w_full().scroll(scroll()).shrink().min_h(0.0).grow(1.0).child(list));
 
