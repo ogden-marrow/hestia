@@ -290,7 +290,7 @@ pub fn panels(s: &State) -> Vec<El> {
             body = body.child(col().w_full().gap(d.gap()).child(text("What changed since your backup").font(style(&d, type_::SECTION)).color(t.text_secondary)).child(lines));
         }
         if let Some(p) = it.path.clone() {
-            body = body.child(super::questions::button(&d, "m-remove", "Stop backing this up".into(), false, move |s: &mut State| s.remove_capture(p.clone())));
+            body = body.child(super::questions::danger_button(&d, "m-remove", "Stop backing this up".into(), move |s: &mut State| s.remove_capture(p.clone())));
         }
     }
     if s.mcat == 0 {
