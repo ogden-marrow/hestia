@@ -224,6 +224,16 @@ impl State {
     }
 }
 
+/// "3 things on this computer have changed since your last backup (Settings files: 2, ...). Nothing is wrong: Back up now saves them."
+pub fn differs_line(drifting: &[(&str, usize)]) -> String {
+    let total: usize = drifting.iter().map(|(_, n)| n).sum();
+    if total == 0 {
+        return "Everything on this computer is saved. Nothing differs from your last backup.".to_string();
+    }
+    let by: Vec<String> = drifting.iter().map(|(n, c)| format!("{n}: {c}")).collect();
+    format!("{} changed since your last backup ({}). Nothing is wrong: Back up now saves them, and Saves shows what changed.", crate::today::count(total, "thing has", "things have"), by.join(", "))
+}
+
 pub fn panels(s: &State) -> Vec<El> {
     let d = s.design;
     let t = d.theme();
@@ -274,15 +284,24 @@ pub fn panels(s: &State) -> Vec<El> {
     if cat.map(|c| c.items.is_empty()).unwrap_or(true) && s.mcat != s.mach.len() {
         list = list.child(text("Nothing here yet. Add a file or folder below, or back up now.").font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).py(d.gap()).wrap_anywhere().shrink());
     }
-    let middle = col().grow(1.0).shrink().min_w(270.0).padding(d.gap()).gap(d.gap()).panel(&d)
-        .child(text(cat.map(|c| c.name).unwrap_or("Left out")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink())
-        .child(row().w_full().gap(d.gap()).center_y().px(d.item_px())
-            .child(super::questions::button(&d, "m-refresh", "Refresh".into(), false, |s: &mut State| s.reload_machine()))
-            .child(super::questions::action(&d, "m-capture", "Back up now", "Backing up…", s.mach.iter().any(|c| c.drift() > 0), s.jobs.running("capture"), |s: &mut State| s.capture_now())))
+    // what "differs" means, in words: how this computer has moved on since the last backup, and the one button that fixes it
+    let drifting: Vec<(&str, usize)> = s.mach.iter().map(|c| (c.name, c.drift())).filter(|(_, n)| *n > 0).collect();
+    let says = if !s.msg.is_empty() { s.msg.clone() } else if on_out {
+        "What the backup skipped, and why. Nothing here is lost by accident: each item says what to do, if anything.".to_string()
+    } else {
+        differs_line(&drifting)
+    };
+    let mut middle = col().grow(1.0).shrink().min_w(270.0).padding(d.gap()).gap(d.gap()).panel(&d)
+        .child(text(cat.map(|c| c.name).unwrap_or("Left out")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink());
+    if !on_out {
+        // the one place to back up: primary only when something has changed
+        middle = middle.child(row().w_full().gap(d.gap()).center_y().px(d.item_px())
+            .child(super::questions::action(&d, "m-capture", "Back up now", "Backing up…", !drifting.is_empty(), s.jobs.running("capture"), |s: &mut State| s.capture_now()))
+            .child(super::questions::quiet(&d, "m-refresh", "Check again", |s: &mut State| s.reload_machine())));
+    }
+    let middle = middle
         .children(s.restore_check.as_ref().map(|(line, bad)| text(line.clone()).font(style(&d, type_::LABEL)).color(if *bad { d.danger() } else { t.text_secondary }).px(d.item_px()).wrap_anywhere().shrink()))
-        .child(text(if s.msg.is_empty() { "How this computer differs from your last backup. Back up now to save the current state; Saves shows what changed.".to_string() } else { s.msg.clone() })
-            .font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).wrap_anywhere().shrink())
-    ;
+        .child(text(says).font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).wrap_anywhere().shrink());
 
     let mut body = col().w_full().shrink().min_w(0.0).gap(d.pad()).px(d.item_px());
     if let Some(it) = cat.and_then(|c| c.items.get(s.mit)) {
@@ -310,7 +329,10 @@ pub fn panels(s: &State) -> Vec<El> {
             .child(text("For your safety, Hestia never copies anything that looks like a password, a key, or private browser or mail data.").font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()));
     }
     // what the backup left out, and why: read-only, with what to do only where it can be included
-    let mut outside = col().w_full().gap(d.gap()).child(heading_line(&d, if s.left_out.is_empty() { "Nothing was left out of the backup.".to_string() } else { format!("Left out of the backup: {}", crate::today::count(s.left_out.len(), "item", "items")) }));
+    let mut outside = col().w_full().gap(d.gap());
+    if s.left_out.is_empty() {
+        outside = outside.child(heading_line(&d, "Nothing was left out of the backup.".to_string()));
+    }
     let mut grouped: Vec<&str> = vec![];
     for (title, whys) in crate::backup::GROUPS {
         let these: Vec<&crate::backup::Left> = s.left_out.iter().filter(|l| whys.contains(&l.why.as_str())).collect();
@@ -339,6 +361,19 @@ pub fn panels(s: &State) -> Vec<El> {
 
 fn heading_line(d: &crate::design::Design, s: String) -> El {
     text(s).font(style(d, type_::TITLE)).color(d.theme().text).pt(d.pad())
+}
+
+#[cfg(test)]
+mod differs_tests {
+    use super::*;
+
+    #[test]
+    fn differs_says_what_it_means() {
+        assert!(differs_line(&[]).contains("Nothing differs"));
+        let l = differs_line(&[("Settings files", 2), ("Desktop settings", 1)]);
+        assert!(l.starts_with("3 things have changed since your last backup (Settings files: 2, Desktop settings: 1)"), "{l}");
+        assert!(differs_line(&[("Settings files", 1)]).starts_with("1 thing has changed"));
+    }
 }
 
 #[cfg(test)]
