@@ -173,9 +173,9 @@ mod tests {
         let row = |kind: &str, actor: &str| Row { id: "x".into(), at: Local::now(), kind: kind.into(), actor: actor.into(), reason: String::new(), summary: String::new(), count: 1, undoable: false, batch: None };
         let (filed, saved, moved) = (row("filed", "hestia_rule"), row("backup_saved", "watcher"), row("moved", "you"));
         assert!([&filed, &saved, &moved].iter().all(|r| matches(0, r)));
+        assert!(matches(1, &filed) && matches(1, &moved) && !matches(1, &saved));
         assert!(matches(3, &saved) && !matches(3, &filed));
         assert!(matches(4, &moved) && !matches(4, &filed));
-        assert!(matches(3, &moved) && !matches(3, &filed));
     }
 
     #[test]
