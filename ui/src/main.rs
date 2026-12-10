@@ -334,12 +334,21 @@ impl State {
                 folders += 1;
             }
         }
-        match lifestream::teach(&stream, &ids, kind, tags) {
-            Ok(recs) => {
-                self.recs = recs;
+        let home = files::home();
+        let excluded = lifestream::tree::excluded(&self.repo_dir).unwrap_or_default();
+        let into = lifestream::FileInto { home: &home, tree: &self.tree, excluded: &excluded };
+        match lifestream::teach_and_file(&stream, &ids, kind, tags, &into) {
+            Ok(a) => {
+                self.recs = a.recs;
                 self.refresh_derived();
+                self.reload_feed();
                 self.teach.clear();
-                self.msg = format!("{} files in {} folder{} → {}", ids.len(), folders, if folders == 1 { "" } else { "s" }, kind.to_lowercase());
+                let n = format!("{} files in {} folder{} → {}", ids.len(), folders, if folders == 1 { "" } else { "s" }, kind.to_lowercase());
+                self.msg = match (a.moved, a.failed.len()) {
+                    (0, 0) => n,
+                    (m, 0) => format!("{n}; filed {m}. Undo is in What happened"),
+                    (m, f) => format!("{n}; filed {m}, {f} stayed where they were"),
+                };
             }
             Err(e) => self.msg = format!("not saved: {e}"),
         }

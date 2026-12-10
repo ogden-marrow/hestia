@@ -59,15 +59,16 @@ pub fn day_label(day: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-/// The filter chips: everything, files (filed, moved, renamed, new folders, undone), backup, and what you did yourself.
-pub const FILTERS: [&str; 4] = ["Everything", "Files", "Backup", "Yours"];
+/// The filter chips: everything, files (filed, moved, renamed, new folders, undone), questions asked and answered, backup, and what you did yourself.
+pub const FILTERS: [&str; 5] = ["Everything", "Files", "Questions", "Backup", "Yours"];
 const PAGE: usize = 20;
 
 pub fn matches(filter: usize, r: &Row) -> bool {
     match filter {
         1 => matches!(r.kind.as_str(), "filed" | "moved" | "renamed" | "folder_created" | "undone"),
-        2 => r.kind.starts_with("backup_"),
-        3 => r.actor == "you",
+        2 => r.kind.starts_with("question_"),
+        3 => r.kind.starts_with("backup_"),
+        4 => r.actor == "you",
         _ => true,
     }
 }
@@ -172,9 +173,19 @@ mod tests {
         let row = |kind: &str, actor: &str| Row { id: "x".into(), at: Local::now(), kind: kind.into(), actor: actor.into(), reason: String::new(), summary: String::new(), count: 1, undoable: false, batch: None };
         let (filed, saved, moved) = (row("filed", "hestia_rule"), row("backup_saved", "watcher"), row("moved", "you"));
         assert!([&filed, &saved, &moved].iter().all(|r| matches(0, r)));
-        assert!(matches(1, &filed) && matches(1, &moved) && !matches(1, &saved));
-        assert!(matches(2, &saved) && !matches(2, &filed));
+        assert!(matches(3, &saved) && !matches(3, &filed));
+        assert!(matches(4, &moved) && !matches(4, &filed));
         assert!(matches(3, &moved) && !matches(3, &filed));
+    }
+
+    #[test]
+    fn questions_have_their_own_filter() {
+        let row = |kind: &str, actor: &str| Row { id: "x".into(), at: Local::now(), kind: kind.into(), actor: actor.into(), reason: String::new(), summary: String::new(), count: 1, undoable: false, batch: None };
+        let q = FILTERS.iter().position(|f| *f == "Questions").unwrap();
+        assert!(matches(q, &row("question_asked", "model")) && matches(q, &row("question_answered", "you")));
+        assert!(!matches(q, &row("filed", "hestia_rule")));
+        assert!(!matches(1, &row("question_asked", "model")), "a question is not a file event");
+        assert!(matches(0, &row("question_answered", "you")));
     }
 
     #[test]
