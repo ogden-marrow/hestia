@@ -809,6 +809,7 @@ fn main() {
             ("ask", |s| scene(s, Pane::Ask)),
             ("ask-empty", |s| { scene(s, Pane::Ask); s.ask.text.clear(); }),
             ("machine", |s| { scene(s, Pane::Machine); s.reload_machine() }),
+            ("machine-left-out", |s| { scene(s, Pane::Machine); s.reload_machine(); s.mcat = s.mach.len() }),
             ("welcome", |s| scene(s, Pane::Welcome)),
             ("welcome-key", |s| { s.wstep = 3; scene(s, Pane::Welcome) }),
             ("settings", |s| scene(s, Pane::Settings)),
