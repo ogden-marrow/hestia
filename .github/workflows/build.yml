@@ -1,0 +1,41 @@
+name: Build
+# Builds the installable files from main, so there is always a fresh, checksummed build to try.
+# It only stores them as workflow artifacts (kept 14 days). It never creates a release or publishes anything:
+# releases are tagged by hand and built by release.yml.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: System libraries
+        timeout-minutes: 5
+        run: |
+          o='-o Acquire::Retries=5 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15'
+          sudo apt-get $o update && sudo apt-get $o install -y libxkbcommon-dev libwayland-dev libvulkan-dev libfontconfig1-dev libdbus-1-dev pkg-config
+      - run: cargo build --release --locked
+      - name: Package (the same script the release uses)
+        run: bash packaging/build-release.sh "0.0.0-main.${GITHUB_SHA::8}" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hestia-main-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            hestia-linux-x86_64.tar.gz
+            hestia-linux-x86_64.tar.gz.sha256
+            hestia_*_amd64.deb
+            hestia_*_amd64.deb.sha256

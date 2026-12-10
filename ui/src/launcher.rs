@@ -113,12 +113,26 @@ pub fn launch(app: &App, counts: &mut HashMap<String, u32>) -> Result<(), String
 
 /// `gio launch <entry>`; returns once the desktop has taken the request.
 fn run_gio(path: &std::path::Path) -> Result<(), String> {
-    let out = std::process::Command::new("gio").arg("launch").arg(path)
-        .stdin(std::process::Stdio::null()).output().map_err(|e| format!("gio is not available ({e})"))?;
-    if out.status.success() {
+    run_detached(std::process::Command::new("gio").arg("launch").arg(path))
+}
+
+/// Run a launcher command (`gio launch/open`) and wait for IT, never for the app it starts.
+/// The app inherits the child's stdio, so `output()` (which reads pipes to EOF) would block until
+/// the app quits and wedge the single-threaded engine. Here stdout is null and stderr is a temp
+/// file nobody waits on, and the child gets its own process group.
+pub fn run_detached(cmd: &mut std::process::Command) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let log = std::env::temp_dir().join(format!("hestia-launch-{}-{}.err", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let file = std::fs::File::create(&log).map_err(|e| format!("cannot start ({e})"))?;
+    let status = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(file).process_group(0).status()
+        .map_err(|e| format!("gio is not available ({e})"));
+    let err = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    if status?.success() {
         return Ok(());
     }
-    let err = String::from_utf8_lossy(&out.stderr);
     let first = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("the desktop refused");
     Err(first.trim_start_matches("gio: ").to_string())
 }
@@ -435,6 +449,27 @@ pub fn panel(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app that keeps the launcher's stderr open (like a GTK app printing warnings) must not
+    /// hang the engine: `done` comes back at once and the next query is answered at once.
+    #[test]
+    fn a_running_app_does_not_hang_the_engine() {
+        let dir = std::env::temp_dir().join(format!("hestia-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TEST_LAUNCHES.with(|t| *t.borrow_mut() = Some(dir.join("launches.tsv")));
+        let entry = dir.join("zzhang.desktop");
+        let text = "[Desktop Entry]\nType=Application\nName=Zzhang Thing\nExec=sh -c 'sleep 7 >&2 &'\n";
+        std::fs::write(&entry, text).unwrap();
+        let mut s = State { headless: true, apps: vec![parse_entry("zzhang.desktop", &entry, text).unwrap()], ..State::default() };
+        s.clips.clear();
+        let t0 = std::time::Instant::now();
+        let mut out = Vec::new();
+        serve_with(s, "{\"q\":\"zzhang\"}\n{\"run\":0}\n{\"q\":\"zzhang\"}\n".as_bytes(), &mut out);
+        let out = String::from_utf8(out).unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(3), "the engine waited for the app: {:?}", t0.elapsed());
+        assert!(out.contains("\"done\":true"), "{out}");
+        assert!(out.matches("Zzhang Thing").count() >= 2, "second query unanswered: {out}");
+    }
 
     /// Drive `{"q":..}` then `{"run":0}` through the real `serve` loop with a fake desktop entry
     /// whose `Exec` touches a marker file, and check the app was started.

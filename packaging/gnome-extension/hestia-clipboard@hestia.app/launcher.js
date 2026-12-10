@@ -8,7 +8,14 @@ import St from 'gi://St';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+// Shell 51 deprecates Gio.DesktopAppInfo for GioUnix.DesktopAppInfo; fall back where it is missing
+let DesktopAppInfo = Gio.DesktopAppInfo;
+try {
+    DesktopAppInfo = (await import('gi://GioUnix?version=2.0')).default.DesktopAppInfo ?? DesktopAppInfo;
+} catch (_e) { /* older Shell */ }
+
 const WIDTH = 680;
+const ANSWER_MS = 1500; // an engine that has not answered by then is hung: restart it
 const ROW = 44;
 
 function palette() {
@@ -17,8 +24,8 @@ function palette() {
         light = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).get_string('color-scheme') === 'prefer-light';
     } catch (_e) { /* dark */ }
     return light
-        ? {card: 'rgba(250,250,252,0.97)', line: 'rgba(0,0,0,0.10)', text: '#1d1d1f', dim: 'rgba(0,0,0,0.5)'}
-        : {card: 'rgba(32,32,35,0.97)', line: 'rgba(255,255,255,0.10)', text: '#f2f2f4', dim: 'rgba(255,255,255,0.55)'};
+        ? {card: 'rgba(250,250,252,0.97)', line: 'rgba(0,0,0,0.08)', shadow: '0 10px 30px rgba(0,0,0,0.14)', text: '#1d1d1f', dim: 'rgba(0,0,0,0.5)'}
+        : {card: 'rgba(32,32,35,0.97)', line: 'rgba(255,255,255,0.08)', shadow: '0 10px 30px rgba(0,0,0,0.30)', text: '#f2f2f4', dim: 'rgba(255,255,255,0.55)'};
 }
 
 export class Launcher {
@@ -30,6 +37,7 @@ export class Launcher {
         this._grab = null;
         this._closing = false;
         this._rows = [];
+        this._timer = 0;
         this._waiting = false; // a query is out and its answer has not come back
         this._enterQueued = false; // Enter was pressed during that wait
     }
@@ -86,6 +94,7 @@ export class Launcher {
             this._hits = v.hits;
             this._sel = 0;
             this._waiting = false;
+            this._unwatch();
             this._render();
             // Enter pressed before this answer arrived opens the top result, never nothing
             if (this._enterQueued) { this._enterQueued = false; this._run(0); }
@@ -116,7 +125,7 @@ export class Launcher {
             width: WIDTH, clip_to_allocation: true,
             // placed outright (not by margins): centred across, 14% of the screen height down from the top
             x: Math.round((monitor.width - WIDTH) / 2), y: Math.round(monitor.height * 0.14),
-            style: `background-color: ${c.card}; border-radius: 24px; border: 1px solid ${c.line}; box-shadow: 0 18px 50px rgba(0,0,0,0.45); padding: 0;`,
+            style: `background-color: ${c.card}; border-radius: 24px; border: 1px solid ${c.line}; box-shadow: ${c.shadow}; padding: 0;`,
         });
         this._card.connect('button-press-event', () => Clutter.EVENT_STOP);
 
@@ -124,7 +133,7 @@ export class Launcher {
         const glass = new St.Icon({icon_name: 'system-search-symbolic', icon_size: 24, style: `color: ${c.dim};`, y_align: Clutter.ActorAlign.CENTER});
         this._entry = new St.Entry({
             hint_text: 'Hestia Search', x_expand: true, can_focus: true, y_align: Clutter.ActorAlign.CENTER,
-            style: `background: transparent; border: none; box-shadow: none; color: ${c.text}; font-size: 22px; caret-color: ${c.text}; margin-left: 14px; padding: 0;`,
+            style: `background: transparent; background-color: transparent; border: none; box-shadow: none; color: ${c.text}; font-size: 22px; caret-color: ${c.text}; margin-left: 14px; padding: 0;`,
         });
         bar.add_child(glass);
         bar.add_child(this._entry);
@@ -138,6 +147,11 @@ export class Launcher {
         this._c = c;
 
         const text = this._entry.clutter_text;
+        // the Shell theme paints StEntry:focus with an !important ring and tint that inline style cannot beat:
+        // keep the entry from ever carrying the focus pseudo-class
+        const noRing = () => this._entry.remove_style_pseudo_class('focus');
+        text.connect_after('key-focus-in', noRing);
+        this._entry.connect('style-changed', noRing);
         text.connect('text-changed', () => this._typed());
         text.connect('key-press-event', (_a, ev) => this._key(ev));
 
@@ -158,6 +172,8 @@ export class Launcher {
 
     close() {
         if (!this._actor || this._closing) return;
+        this._unwatch();
+        this._waiting = false;
         if (this._grab) { Main.popModal(this._grab); this._grab = null; }
         // focus goes back at once; the card quietly shrinks away
         this._closing = true;
@@ -178,6 +194,7 @@ export class Launcher {
     }
 
     destroy() {
+        this._unwatch();
         this.close();
         try { this._proc?.force_exit(); } catch (_e) { /* already gone */ }
         this._proc = null;
@@ -189,11 +206,32 @@ export class Launcher {
         if (!q.trim()) {
             this._hits = [];
             this._waiting = false;
+            this._unwatch();
             this._render();
             return;
         }
         this._waiting = true;
         this._send({q});
+        this._watch(q);
+    }
+
+    // A hung engine must never wedge the bar: no answer in time -> kill it, start a fresh one, ask again.
+    _watch(q) {
+        this._unwatch();
+        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ANSWER_MS, () => {
+            this._timer = 0;
+            if (!this._waiting || !this._actor) return GLib.SOURCE_REMOVE;
+            try { this._proc?.force_exit(); } catch (_e) { /* already gone */ }
+            this._proc = null;
+            this._send({q});
+            this._watch(q);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _unwatch() {
+        if (this._timer) GLib.source_remove(this._timer);
+        this._timer = 0;
     }
 
     _key(ev) {
@@ -239,7 +277,7 @@ export class Launcher {
         const size = 28;
         if (h.kind === 'app') {
             try {
-                const info = Gio.DesktopAppInfo.new_from_filename(h.path);
+                const info = DesktopAppInfo.new_from_filename(h.path);
                 const gicon = info?.get_icon();
                 if (gicon) return new St.Icon({gicon, icon_size: size});
             } catch (_e) { /* fall through */ }

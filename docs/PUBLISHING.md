@@ -25,6 +25,7 @@ Release when every row is Pass, or when the maintainer accepts a row that is not
 
 1. Update `CHANGELOG.md`: rename "Unreleased" to the version and date, add a fresh "Unreleased" above it. Bump `version` in the three `Cargo.toml` files if it is not `0.1.0`. Merge that as a normal pull request.
 2. Make sure `main` is green in CI.
+(Every merge to main also runs `.github/workflows/build.yml`, which builds the same files and keeps them for 14 days as workflow artifacts. It never publishes.)
 3. Tag and push: `git tag -a v0.1.0 -m "Hestia 0.1.0" && git push origin v0.1.0`. This starts `.github/workflows/release.yml`, which builds, runs the tests, runs `packaging/build-release.sh` (the same script the rehearsal runs), signs a build attestation for the tarball and `.deb`, and publishes the GitHub release with four files: the tarball, the `.deb` and one `.sha256` for each.
 4. Check the published files yourself, as a downloader would:
    ```bash
