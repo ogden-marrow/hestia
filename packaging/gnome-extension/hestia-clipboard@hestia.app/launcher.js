@@ -17,8 +17,8 @@ function palette() {
         light = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).get_string('color-scheme') === 'prefer-light';
     } catch (_e) { /* dark */ }
     return light
-        ? {card: 'rgba(250,250,252,0.97)', line: 'rgba(0,0,0,0.10)', text: '#1d1d1f', dim: 'rgba(0,0,0,0.5)'}
-        : {card: 'rgba(32,32,35,0.97)', line: 'rgba(255,255,255,0.10)', text: '#f2f2f4', dim: 'rgba(255,255,255,0.55)'};
+        ? {card: 'rgba(250,250,252,0.97)', line: 'rgba(0,0,0,0.08)', shadow: '0 10px 30px rgba(0,0,0,0.14)', text: '#1d1d1f', dim: 'rgba(0,0,0,0.5)'}
+        : {card: 'rgba(32,32,35,0.97)', line: 'rgba(255,255,255,0.08)', shadow: '0 10px 30px rgba(0,0,0,0.30)', text: '#f2f2f4', dim: 'rgba(255,255,255,0.55)'};
 }
 
 export class Launcher {
@@ -116,7 +116,7 @@ export class Launcher {
             width: WIDTH, clip_to_allocation: true,
             // placed outright (not by margins): centred across, 14% of the screen height down from the top
             x: Math.round((monitor.width - WIDTH) / 2), y: Math.round(monitor.height * 0.14),
-            style: `background-color: ${c.card}; border-radius: 24px; border: 1px solid ${c.line}; box-shadow: 0 18px 50px rgba(0,0,0,0.45); padding: 0;`,
+            style: `background-color: ${c.card}; border-radius: 24px; border: 1px solid ${c.line}; box-shadow: ${c.shadow}; padding: 0;`,
         });
         this._card.connect('button-press-event', () => Clutter.EVENT_STOP);
 
@@ -124,7 +124,7 @@ export class Launcher {
         const glass = new St.Icon({icon_name: 'system-search-symbolic', icon_size: 24, style: `color: ${c.dim};`, y_align: Clutter.ActorAlign.CENTER});
         this._entry = new St.Entry({
             hint_text: 'Hestia Search', x_expand: true, can_focus: true, y_align: Clutter.ActorAlign.CENTER,
-            style: `background: transparent; border: none; box-shadow: none; color: ${c.text}; font-size: 22px; caret-color: ${c.text}; margin-left: 14px; padding: 0;`,
+            style: `background: transparent; background-color: transparent; border: none; box-shadow: none; color: ${c.text}; font-size: 22px; caret-color: ${c.text}; margin-left: 14px; padding: 0;`,
         });
         bar.add_child(glass);
         bar.add_child(this._entry);
@@ -138,6 +138,11 @@ export class Launcher {
         this._c = c;
 
         const text = this._entry.clutter_text;
+        // the Shell theme paints StEntry:focus with an !important ring and tint that inline style cannot beat:
+        // keep the entry from ever carrying the focus pseudo-class
+        const noRing = () => this._entry.remove_style_pseudo_class('focus');
+        text.connect_after('key-focus-in', noRing);
+        this._entry.connect('style-changed', noRing);
         text.connect('text-changed', () => this._typed());
         text.connect('key-press-event', (_a, ev) => this._key(ev));
 
