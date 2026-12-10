@@ -187,7 +187,7 @@ fn say(c: Cond) -> &'static str {
 impl State {
     pub(crate) fn reload_machine(&mut self) {
         self.mach = if self.fixture { crate::fixture::machine() } else { scan(&dir(&self.repo_dir), &super::files::home()) };
-        self.mcat = self.mcat.min(self.mach.len().saturating_sub(1));
+        self.mcat = self.mcat.min(self.mach.len()); // the last place is Left out
         self.mit = self.mit.min(self.mach.get(self.mcat).map(|c| c.items.len().saturating_sub(1)).unwrap_or(0));
     }
     /// "Capture now" is the same thing the watcher does, started by hand: capture, then commit each kind of change.
@@ -242,6 +242,16 @@ pub fn panels(s: &State) -> Vec<El> {
                 .child(text(if drift > 0 { format!("{drift} changed") } else { "Up to date".into() }).font(style(&d, type_::LABEL)).color(t.text_secondary)),
         );
     }
+    // what was left out is its own place in the list, not a section under whichever category is chosen
+    let out_idx = s.mach.len();
+    let on_out = s.mcat == out_idx;
+    cats = cats.child(
+        row().key("mcat-left-out").h(d.row_h()).px(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
+            .fill(if on_out { d.select() } else { rune::Color::TRANSPARENT })
+            .on_press(move |s: &mut State| { s.mcat = out_idx; s.mit = 0 })
+            .child(text("Left out".to_string()).font(style(&d, type_::LABEL)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
+            .child(text(if s.left_out.is_empty() { "None".to_string() } else { s.left_out.len().to_string() }).font(style(&d, type_::LABEL)).color(t.text_secondary)),
+    );
     let left = col().w(240.0).padding(d.gap()).gap(d.gap()).side(&d)
         .child(text("Backup").font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).py(d.gap() * 0.5))
         .child(cats);
@@ -261,11 +271,11 @@ pub fn panels(s: &State) -> Vec<El> {
             );
         }
     }
-    if cat.map(|c| c.items.is_empty()).unwrap_or(true) {
+    if cat.map(|c| c.items.is_empty()).unwrap_or(true) && s.mcat != s.mach.len() {
         list = list.child(text("Nothing here yet. Add a file or folder below, or back up now.").font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).py(d.gap()).wrap_anywhere().shrink());
     }
     let middle = col().grow(1.0).shrink().min_w(270.0).padding(d.gap()).gap(d.gap()).panel(&d)
-        .child(text(cat.map(|c| c.name).unwrap_or("")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink())
+        .child(text(cat.map(|c| c.name).unwrap_or("Left out")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink())
         .child(row().w_full().gap(d.gap()).center_y().px(d.item_px())
             .child(super::questions::button(&d, "m-refresh", "Refresh".into(), false, |s: &mut State| s.reload_machine()))
             .child(super::questions::action(&d, "m-capture", "Back up now", "Backing up…", s.mach.iter().any(|c| c.drift() > 0), s.jobs.running("capture"), |s: &mut State| s.capture_now())))
@@ -290,7 +300,7 @@ pub fn panels(s: &State) -> Vec<El> {
             body = body.child(col().w_full().gap(d.gap()).child(text("What changed since your backup").font(style(&d, type_::SECTION)).color(t.text_secondary)).child(lines));
         }
         if let Some(p) = it.path.clone() {
-            body = body.child(super::questions::button(&d, "m-remove", "Stop backing this up".into(), false, move |s: &mut State| s.remove_capture(p.clone())));
+            body = body.child(super::questions::danger_button(&d, "m-remove", "Stop backing this up".into(), move |s: &mut State| s.remove_capture(p.clone())));
         }
     }
     if s.mcat == 0 {
@@ -320,7 +330,7 @@ pub fn panels(s: &State) -> Vec<El> {
     for l in s.left_out.iter().filter(|l| !grouped.contains(&l.why.as_str())).take(20) {
         outside = outside.child(text(l.detail.clone()).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
     }
-    let body = body.child(outside);
+    let body = if on_out { col().w_full().gap(d.pad()).px(d.item_px()).child(outside) } else { body };
 
     // two panes: the categories, and one column with the list, what changed in the chosen item, and the add box
     let right = middle.child(col().w_full().scroll(scroll()).shrink().min_h(0.0).grow(1.0).gap(d.pad()).child(list).child(body));

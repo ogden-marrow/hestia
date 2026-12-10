@@ -376,7 +376,7 @@ pub fn panel(s: &State) -> El {
     let big = TextStyle { size: d.size(22.0), ..type_::BODY };
     let hits = results(s);
     let n = hits.len();
-    let field = rune::text_input(&s.ask, d.font(big)).key(SEARCH_BOX).single_line().grow(1.0).h(64.0).py(19.0).color(t.text)
+    let field = rune::text_input(&s.ask, d.font(big)).key(SEARCH_BOX).no_focus_ring().single_line().grow(1.0).h(64.0).py(19.0).color(t.text)
         .placeholder("Search your files, apps and folders", t.text_secondary)
         .on_edit(|s: &mut State| &mut s.ask)
         .on_input_change(|s: &mut State, _: &mut Tx| {

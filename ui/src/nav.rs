@@ -40,7 +40,7 @@ pub fn place_of(p: Pane) -> Place {
 impl State {
     /// Go to a screen, loading whatever it shows. The one way to change screens.
     pub(crate) fn go_pane(&mut self, p: Pane) {
-        self.msg.clear();
+        if !crate::is_error(&self.msg) { self.msg.clear(); } // a failure stays until it is dismissed
         self.pane = p;
         match p {
             Pane::Ask => self.ask.focused = true,
