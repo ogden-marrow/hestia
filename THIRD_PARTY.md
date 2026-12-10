@@ -157,7 +157,7 @@ Where a crate offers a choice (`OR`), Hestia uses the permissive alternative. Th
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 |
 | keyring | 3.6.3 | MIT OR Apache-2.0 |
-| ksni | 0.3.7 | Unlicense |
+| ksni | 0.3.8 | Unlicense |
 | kurbo | 0.11.3 | Apache-2.0 OR MIT |
 | libc | 0.2.191 | MIT OR Apache-2.0 |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT |
