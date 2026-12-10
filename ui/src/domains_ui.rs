@@ -152,7 +152,7 @@ pub fn tab(s: &State) -> El {
         .child(wide(&d, "What belongs here", "Plain words. This is the sentence the models read.", field(&d, "dom-desc", &s.d_desc, "what belongs here", |s: &mut State| &mut s.d_desc)))
         .child(wide(&d, "File kinds it owns", "Like document/pdf, image/raw. A kind belongs to one domain.", field(&d, "dom-kinds", &s.d_kinds, "document/text, document/pdf", |s: &mut State| &mut s.d_kinds)))
         .child(wide(&d, "Folder", "Where it lives under your home folder. Empty for a domain that holds no files.", field(&d, "dom-folder", &s.d_folder, "Documents", |s: &mut State| &mut s.d_folder)))
-        .child(setting(&d, "Layout", "How its folder is organised.",
+        .child(setting(&d, "Layout", "How its folder is organized.",
             segmented(&d, "dom-shape", &["Topic", "Year", "Source", "Project", "Flat"], shape, |s, i| s.dom_edit.shape = SHAPES[i].to_string())))
         .child(setting(&d, "Kept in git up to", "Files up to this size are tracked in git; larger ones become pointers into the encrypted store.",
             segmented(&d, "dom-git", &["Pointers only", "1 MB", "5 MB", "10 MB"], git, |s, i| s.dom_edit.backup.git_max_mb = GIT_MB[i])))
