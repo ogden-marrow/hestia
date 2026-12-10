@@ -610,6 +610,19 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.go_pane_focused(Pane::Ask, tx); // the search box gets the focus, so typing and Enter work at once
         return true;
     }
+    if s.pane == Pane::Questions && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+        // keys typed into the "own kind" field stay the field's; these are what is left
+        if let Key::Text(t) = &ev.key {
+            match t.as_str() {
+                "1" | "2" | "3" => {
+                    if let Some(kind) = questions::kind_for_key(s, t.parse().unwrap_or(0)) { s.answer(&kind, &[]); }
+                    return true;
+                }
+                "s" | "S" => { s.skip_question(); return true; }
+                _ => {}
+            }
+        }
+    }
     if s.pane != Pane::Time {
         return false;
     }
@@ -847,6 +860,41 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    fn agreeing(s: &mut State, root: &str, kind: &str) {
+        use lifestream::bundle::{Cached, Suggestion};
+        let g = |m: &str| Suggestion { model: m.into(), kind: kind.into(), what: String::new() };
+        s.suggestions.insert(root.to_string(), Cached { fingerprint: "f".into(), kinds: String::new(), suggestions: vec![g("a"), g("b")] });
+    }
+
+    #[test]
+    fn number_keys_answer_and_s_skips_and_confirm_all_files_what_both_models_agree_on() {
+        use rune::{KeyEvent, Mods};
+        let d = std::env::temp_dir().join(format!("ls-ui-q-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let stream = d.join("stream");
+        let recs = vec![rec("a", "~/Downloads/A/x/1.dat"), rec("b", "~/Other/B/y/2.dat"), rec("c", "~/More/C/z/3.dat")];
+        lifestream::write_all(&stream, &recs).unwrap();
+        let mut s = State::with(recs, Some(stream.clone()));
+        s.settings.siblings = false;
+        for r in ["~/Downloads/A/x", "~/Other/B/y", "~/More/C/z"] { agreeing(&mut s, r, "software/app-bundle"); }
+        let mut rt = Runtime::new(s, view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        rt.on_key = Some(on_key);
+        rt.state.pane = Pane::Questions;
+        rt.frame(0.0);
+        assert!(rt.find("confirm-agreed").is_some(), "three folders agree: one button confirms them all");
+        let key = |rt: &mut Runtime<State>, k: &str| { rt.key(KeyEvent { key: Key::Text(k.into()), mods: Mods::default() }); rt.frame(0.1); };
+        key(&mut rt, "s");
+        assert_eq!(rt.state.skipped.len(), 1, "S skips the question");
+        assert_eq!(rt.state.bundles.len(), 3, "a skipped folder stays in the queue, at the back");
+        key(&mut rt, "1");
+        assert_eq!(rt.state.bundles.len(), 2, "1 files the folder as the best guess");
+        rt.state.confirm_agreed();
+        assert!(rt.state.bundles.iter().all(|b| rt.state.skipped.contains(&b.root)) || rt.state.bundles.is_empty(), "everything left was skipped");
+        let filed = load_all(&stream).unwrap().iter().filter(|r| r.by.tier == "human").count();
+        assert!(filed >= 2, "{filed}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn the_questions_row_opens_the_queue() {
         let recs = vec![rec("a", "~/Downloads/App/x/1.dat")];
@@ -857,7 +905,7 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(0.1);
         assert_eq!(rt.state.pane, Pane::Questions);
-        assert!(rt.find("bundle-0").is_some(), "the folder shows as a question");
+        assert!(rt.find("bundle-0").is_some(), "the folder shows as the current question");
     }
 }
 

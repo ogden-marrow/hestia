@@ -7,7 +7,7 @@ use crate::design::{Design, Surface};
 use lifestream::bundle::{Bundle, KINDS};
 use lifestream::human;
 use rune::tok::{self, type_};
-use rune::{col, row, text, Color, El, ScrollSpec, TextStyle};
+use rune::{col, row, text, El, ScrollSpec, TextStyle};
 
 pub struct Choice {
     pub kind: String,
@@ -140,136 +140,144 @@ pub fn heading(d: &Design, label: &str) -> El {
     text(label.to_string()).font(style(d, type_::SECTION)).color(d.theme().text_secondary)
 }
 
+/// Folders both models agree on (not skipped), with the kind they agree on.
+pub fn agreed(s: &State) -> Vec<(usize, String)> {
+    s.bundles.iter().enumerate()
+        .filter(|(_, b)| !s.skipped.contains(&b.root))
+        .filter_map(|(i, b)| s.suggestions.get(&b.root).filter(|c| c.agree()).map(|c| (i, c.suggestions[0].kind.clone())))
+        .collect()
+}
+
+/// The kind the number key `n` (1-based) files the current folder as: the best guess, then the next ones.
+pub fn kind_for_key(s: &State, n: usize) -> Option<String> {
+    let b = s.bundles.get(s.qsel)?;
+    choices(s, b).into_iter().nth(n.checked_sub(1)?).map(|c| c.kind)
+}
+
+impl State {
+    /// File every folder both models agree on, each as that kind.
+    pub(crate) fn confirm_agreed(&mut self) {
+        let mut done = 0;
+        for _ in 0..self.bundles.len() {
+            let Some((i, kind)) = agreed(self).into_iter().next() else { break };
+            let before = self.bundles.len();
+            self.qsel = i;
+            self.answer(&kind, &[]);
+            if self.bundles.len() >= before { break; } // it did not save: stop rather than loop
+            done += 1;
+        }
+        self.qsel = self.qsel.min(self.bundles.len().saturating_sub(1));
+        if done > 0 {
+            self.msg = format!("Filed {}. Undo is in What happened", crate::today::count(done, "folder", "folders"));
+        }
+    }
+    /// Put the current folder at the back of the queue.
+    pub(crate) fn skip_question(&mut self) {
+        if let Some(b) = self.bundles.get(self.qsel) {
+            self.skipped.push(b.root.clone());
+            self.order_bundles();
+            self.kinds_open = false;
+            self.msg.clear();
+        }
+    }
+}
+
+/// One question at a time: the folder, what is in it, the best guess as the one primary action,
+/// the next guesses on number keys, and Skip pinned below.
 pub fn panels(s: &State) -> Vec<El> {
     let d = s.design;
     let t = d.theme();
-    let acc = d.accent_color();
+    let n = s.bundles.len();
     let scroll = || ScrollSpec { stick_bottom: false };
 
-    // ---- the queue
-    let mut list = col().w_full().gap(d.gap() * 0.5);
-    for (i, b) in s.bundles.iter().enumerate() {
-        let on = i == s.qsel;
-        let sug = s.suggestions.get(&b.root);
-        let agree = sug.is_some_and(|c| c.agree());
-        let skipped = s.skipped.contains(&b.root);
-        let (parent, name) = b.root.trim_start_matches("~/").rsplit_once('/').map(|(a, n)| (a.to_string(), n.to_string())).unwrap_or((String::new(), b.root.clone()));
-        let mut chips = row().w_full().shrink().min_w(0.0).gaps(d.gap(), d.gap() * 0.5).flex_wrap();
-        match sug {
-            Some(c) if c.agree() => chips = chips.child(chip(&d, format!("Both models: {}", crate::kinds::label(&c.suggestions[0].kind)), true)),
-            Some(c) if !c.suggestions.is_empty() => {
-                for g in &c.suggestions {
-                    chips = chips.child(chip(&d, crate::kinds::label(&g.kind), false));
-                }
-            }
-            _ => {}
-        }
-        if skipped {
-            chips = chips.child(chip(&d, "skipped".into(), false));
-        }
-        list = list.child(
-            col().key(format!("bundle-{i}")).w_full().px(d.item_px()).py(d.gap()).gap(d.gap() * 0.5).radius(d.r(tok::radius::SM))
-                .fill(if on { d.select() } else { rune::Color::TRANSPARENT })
-                .border(1.0, if on { acc } else { Color::TRANSPARENT })
-                .on_press(move |s: &mut State| { s.qsel = i; s.msg.clear(); s.kinds_open = false })
-                .child(row().w_full().gap(d.gap()).center_y()
-                    .child(text(name).font(style(&d, type_::TITLE)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
-                    .child(text(format!("{} files", b.ids.len())).font(style(&d, type_::LABEL)).color(if agree { acc } else { t.text_secondary })))
-                .child(text(parent).font(style(&d, type_::MONO_CAPTION)).color(t.text_secondary).truncate())
-                .child(chips),
-        );
+    let Some(b) = s.bundles.get(s.qsel) else {
+        return vec![col().grow(1.0).shrink().min_w(0.0).panel(&d).child(empty(&d, &crate::icons::ASK, "Nothing to answer", "Hestia has no questions for you right now. New ones show up here as it finds folders it isn't sure about.", vec![]))];
+    };
+    let sibs = siblings(&s.bundles, s.qsel);
+    let all = choices(s, b);
+    let skipped = s.skipped.contains(&b.root);
+
+    let mut body = col().w_full().gap(d.pad()).py(d.pad());
+    // where you are, and the shortcut for the folders both models agree on
+    body = body.child(row().w_full().gap(d.gap()).center_y()
+        .child(text(format!("Question {} of {}", s.qsel + 1, n)).font(style(&d, type_::SECTION)).color(t.text_secondary).grow(1.0))
+        .child(if skipped { chip(&d, "skipped earlier".into(), false) } else { col().size(0.0, 0.0) }));
+    let agree = agreed(s);
+    if agree.len() >= 2 {
+        body = body.child(row().w_full().gap(d.pad()).center_y().padding(d.item_px()).tile(&d)
+            .child(text(format!("Both models agree on {} folders.", agree.len())).font(style(&d, type_::BODY)).color(t.text).grow(1.0).shrink().min_w(0.0))
+            .child(button(&d, "confirm-agreed", format!("Confirm all {}", agree.len()), false, |s: &mut State| s.confirm_agreed())));
     }
-    let center = col().grow(1.0).shrink().min_w(0.0).padding(d.gap()).gap(d.gap()).panel(&d)
-        .child(col().w_full().px(d.item_px()).py(d.gap() * 0.5).gap(2.0)
-            .child(text("Questions").font(style(&d, type_::TITLE)).color(t.text))
-            .child(text({
-                let lead = if s.bundles.is_empty() { "Hestia has no questions for you right now.".to_string() } else { format!("{} need a quick answer. Your answer will also be used for similar folders.", crate::today::count(s.bundles.len(), "folder", "folders")) };
-                if s.msg.is_empty() { lead } else { format!("{lead}  ·  {}", s.msg) }
-            }).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()))
-        .child(col().w_full().scroll(scroll()).shrink().min_h(0.0).grow(1.0).child(list));
 
-    // ---- the answer
-    let mut detail = col().w(380.0).padding(d.pad()).gap(d.pad()).panel(&d);
-    if let Some(b) = s.bundles.get(s.qsel) {
-        let sibs = siblings(&s.bundles, s.qsel);
-        let mut body = col().w_full().shrink().min_w(0.0).gap(d.pad())
-            .child(col().w_full().gap(4.0)
-                .child(text(b.root.rsplit('/').next().unwrap_or(&b.root).to_string()).font(TextStyle { size: d.size(17.0), ..style(&d, type_::TITLE) }).color(t.text).wrap_anywhere().shrink())
-                .child(text(b.root.clone()).font(style(&d, type_::MONO_CAPTION)).color(t.text_secondary).wrap_anywhere().shrink())
-                .child(text(format!("{} files · {}", b.ids.len(), human(b.size))).font(style(&d, type_::LABEL)).color(t.text_secondary)));
+    // the folder
+    let mut exts = row().w_full().shrink().min_w(0.0).gaps(d.gap(), d.gap() * 0.5).flex_wrap();
+    for (e, c) in b.exts.iter().take(6) {
+        exts = exts.child(chip(&d, format!("{e} ×{c}"), false));
+    }
+    let mut card = col().key(format!("bundle-{}", s.qsel)).w_full().padding(d.pad()).gap(d.pad()).tile(&d)
+        .child(col().w_full().gap(4.0)
+            .child(text(b.root.rsplit('/').next().unwrap_or(&b.root).to_string()).font(TextStyle { size: d.size(20.0), ..style(&d, type_::TITLE) }).color(t.text).wrap_anywhere().shrink())
+            .child(text(b.root.clone()).font(style(&d, type_::MONO_CAPTION)).color(t.text_secondary).wrap_anywhere().shrink())
+            .child(text(format!("{} files · {}", b.ids.len(), human(b.size))).font(style(&d, type_::LABEL)).color(t.text_secondary)))
+        .child(exts)
+        .child(text(sample_line(&b.samples, b.ids.len())).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
 
-        let mut exts = row().w_full().shrink().min_w(0.0).gaps(d.gap(), d.gap() * 0.5).flex_wrap();
-        for (e, n) in &b.exts {
-            exts = exts.child(chip(&d, format!("{e} ×{n}"), false));
-        }
-        body = body.child(col().w_full().gap(d.gap()).child(heading(&d, "What's in it")).child(exts)
-            .child(text(sample_line(&b.samples, b.ids.len())).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()));
-
-        // suggestions, best first
-        let mut sugg = col().w_full().gap(d.gap()).child(heading(&d, "Suggestions"));
-        let all = choices(s, b);
-        if all.is_empty() {
-            sugg = sugg.child(text("Nothing to go on yet. Pick a kind below.").font(style(&d, type_::LABEL)).color(t.text_secondary));
-        }
-        for (n, c) in all.iter().enumerate() {
-            let kind = c.kind.clone();
-            let mut card = col().w_full().padding(d.item_px()).gap(d.gap() * 0.5).tile(&d)
-                .child(row().w_full().gap(d.gap()).center_y()
-                    .child(text(crate::kinds::label(&c.kind)).font(style(&d, type_::TITLE)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
-                    .child(if n == 0 && c.reasons.len() > 1 { chip(&d, "best guess".into(), true) } else { col().size(0.0, 0.0) }));
-            for r in &c.reasons {
-                card = card.child(text(format!("•  {r}")).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
+    // the answer: the best guess is the one primary button; the rest sit quietly beside a number
+    let together = if sibs.is_empty() || !s.settings.siblings { String::new() } else { format!(" (and {} similar)", crate::today::count(sibs.len(), "folder", "folders")) };
+    if all.is_empty() {
+        card = card.child(text("Nothing to go on yet. Pick a kind below.").font(style(&d, type_::LABEL)).color(t.text_secondary));
+    }
+    for (i, c) in all.iter().take(3).enumerate() {
+        let kind = c.kind.clone();
+        let label = crate::kinds::label(&c.kind);
+        let mut one = col().w_full().gap(d.gap() * 0.5);
+        one = one.child(if i == 0 {
+            primary(&d, &format!("accept-{}-{i}", b.root), &format!("1   File as {label}{together}"), move |s: &mut State| s.answer(&kind, &[]))
+        } else {
+            button(&d, &format!("accept-{}-{i}", b.root), format!("{}   {label}", i + 1), false, move |s: &mut State| s.answer(&kind, &[]))
+        });
+        if i == 0 {
+            for r in c.reasons.iter().take(3) {
+                one = one.child(text(format!("•  {r}")).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink().px(d.item_px()));
             }
-            card = card.child(row().child(button(&d, &format!("accept-{}-{n}", b.root), format!("File {} as this", if sibs.is_empty() || !s.settings.siblings { "folder".to_string() } else { format!("{} folders", sibs.len() + 1) }), n == 0, move |s: &mut State| s.answer(&kind, &[]))));
-            sugg = sugg.child(card);
         }
-        body = body.child(sugg);
+        card = card.child(one);
+    }
 
-        if !sibs.is_empty() {
-            let names: Vec<String> = sibs.iter().take(3).map(|&j| s.bundles[j].root.rsplit('/').next().unwrap_or("").to_string()).collect();
-            body = body.child(
-                text(format!("{} similar {} nearby ({}) {}. Change this in Settings.", sibs.len(), if sibs.len() == 1 { "folder" } else { "folders" }, names.join(", "),
-                    if s.settings.siblings { "will be answered together with this one" } else { "are not included" }))
-                    .font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink(),
+    // something else, only on demand
+    if s.kinds_open {
+        let mut kinds = row().w_full().shrink().min_w(0.0).gaps(d.gap(), d.gap()).flex_wrap();
+        for (i, k) in KINDS.iter().enumerate() {
+            let k = k.to_string();
+            kinds = kinds.child(
+                row().key(format!("kind-{}-{i}", b.root)).h(d.size(26.0)).px(d.gap()).center_y().radius(99.0).fill(t.control_off)
+                    .on_press({ let k = k.clone(); move |s: &mut State| s.answer(&k, &[]) })
+                    .child(text(k).font(style(&d, type_::LABEL)).color(t.text)),
             );
         }
-
-        // something else: tucked away until asked for; every kind is then one click away
-        let mut other = col().w_full().gap(d.gap()).child(heading(&d, "Something else"));
-        if s.kinds_open {
-            let mut kinds = row().w_full().shrink().min_w(0.0).gaps(d.gap(), d.gap()).flex_wrap();
-            for (n, k) in KINDS.iter().enumerate() {
-                let k = k.to_string();
-                kinds = kinds.child(
-                    row().key(format!("kind-{}-{n}", b.root)).h(d.size(26.0)).px(d.gap()).center_y().radius(99.0).fill(t.control_off)
-                        .on_press({ let k = k.clone(); move |s: &mut State| s.answer(&k, &[]) })
-                        .child(text(k).font(style(&d, type_::LABEL)).color(t.text)),
-                );
-            }
-            other = other.child(kinds);
-        } else {
-            other = other.child(row().child(button(&d, "kinds-more", "Choose another kind…".into(), false, |s: &mut State| s.kinds_open = true)));
-        }
-        body = body.child(other
-            .child(super::field(&d, "teach", &s.teach, "or type your own kind ↵", |s: &mut State| &mut s.teach).on_submit(|s: &mut State, _: &mut rune::Tx| {
-                let text = s.teach.text.trim().to_string();
-                let mut p = text.split_whitespace();
-                if let Some(kind) = p.next() {
-                    let tags: Vec<String> = p.map(String::from).collect();
-                    s.answer(kind, &tags);
-                }
-            })));
-
-        let root = b.root.clone();
-        body = body.child(row().w_full().gap(d.gap()).child(button(&d, &format!("skip-{}", b.root), "Skip for now".into(), false, move |s: &mut State| {
-            s.skipped.push(root.clone());
-        })));
-        detail = detail.child(col().w_full().scroll(scroll()).shrink().min_h(0.0).grow(1.0).child(body));
+        card = card.child(kinds);
     } else {
-        detail = detail.child(text("Nothing left to answer.").font(style(&d, type_::BODY)).color(t.text_secondary));
+        card = card.child(row().child(quiet(&d, "kinds-more", "Something else…", |s: &mut State| s.kinds_open = true)));
     }
+    card = card.child(super::field(&d, "teach", &s.teach, "or type your own kind ↵", |s: &mut State| &mut s.teach).on_submit(|s: &mut State, _: &mut rune::Tx| {
+        let text = s.teach.text.trim().to_string();
+        let mut p = text.split_whitespace();
+        if let Some(kind) = p.next() {
+            let tags: Vec<String> = p.map(String::from).collect();
+            s.answer(kind, &tags);
+        }
+    }));
+    body = body.child(card);
+
+    // Skip stays in view whatever the card's length
+    let footer = row().w_full().gap(d.pad()).center_y().py(d.gap()).px(d.pad()).border_sides([1.0, 0.0, 0.0, 0.0], t.card_border)
+        .child(text("Keys: 1 2 3 file · S skip".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary).grow(1.0))
+        .child(button(&d, &format!("skip-{}", b.root), "Skip for now  S".into(), false, |s: &mut State| s.skip_question()));
+    let page = col().w_full().h_full().shrink().min_h(0.0)
+        .child(col().w_full().scroll(scroll()).shrink().min_h(0.0).grow(1.0).px(d.pad()).child(body))
+        .child(footer);
     let _ = (kv, Pane::Questions);
-    vec![center, detail]
+    vec![col().grow(1.0).shrink().min_w(0.0).panel(&d).child(crate::design::page(&d, 640.0, page))]
 }
 
 #[cfg(test)]
