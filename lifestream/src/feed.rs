@@ -35,7 +35,7 @@ pub struct Item {
     pub id: String,
     /// RFC3339, UTC
     pub at: String,
-    /// filed | moved | renamed | folder_created | undone | backup_saved | backup_failed | question_asked | question_answered
+    /// filed | moved | renamed | folder_created | steam_added | undone | backup_saved | backup_failed | question_asked | question_answered
     /// (reserved: scan)
     pub kind: &'static str,
     /// hestia_rule | model | you | watcher | unknown
@@ -245,6 +245,49 @@ fn journal_items(home: &Path, stream: &Path, out: &mut Vec<Item>) {
     }
 }
 
+/// `<stream>/steam-shortcuts.jsonl`: games Hestia added to Steam, and their undos. Only the name is shown (never Steam's
+/// folders). An add is undoable (`file --undo --batch ID`) until its undo line is in the journal.
+fn steam_items(stream: &Path, out: &mut Vec<Item>) {
+    let raw: Vec<Value> = tail_lines(&stream.join(crate::steam::JOURNAL)).iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let removed: BTreeSet<&str> = raw.iter().filter(|v| v["kind"] == "steam_removed").filter_map(|v| v["of"].as_str()).collect();
+    for v in &raw {
+        let (Some(batch), Some(when)) = (v["batch"].as_str(), parse_time(&v["batch"])) else { continue };
+        let name = clean(v["name"].as_str().unwrap_or(""));
+        if name.is_empty() {
+            continue;
+        }
+        match v["kind"].as_str() {
+            Some("steam_shortcut") => out.push(Item {
+                id: format!("{batch}:steam"),
+                at: rfc(when),
+                kind: "steam_added",
+                actor: "you",
+                reason: "you added it from Hestia".into(),
+                summary: clean(&format!("Added {name} to Steam")),
+                count: 1,
+                paths: vec![],
+                undoable: !removed.contains(batch),
+                batch: Some(batch.to_string()),
+                when,
+            }),
+            Some("steam_removed") => out.push(Item {
+                id: format!("undone:{}:steam", rfc(when)),
+                at: rfc(when),
+                kind: "undone",
+                actor: "you",
+                reason: "you pressed Undo".into(),
+                summary: clean(&format!("Took {name} back out of Steam")),
+                count: 1,
+                paths: vec![],
+                undoable: false,
+                batch: None,
+                when,
+            }),
+            _ => {}
+        }
+    }
+}
+
 /// `<stream>/undone.jsonl`: one line per undo that put something back, written by `tree::undo_batch`.
 fn undone_items(home: &Path, stream: &Path, out: &mut Vec<Item>) {
     for l in tail_lines(&stream.join("undone.jsonl")) {
@@ -440,6 +483,7 @@ pub fn feed(home: &Path, stream: &Path, history: &Path, opts: &Opts) -> Vec<Item
     let batches: BTreeSet<String> = items.iter().filter_map(|i| i.batch.clone()).collect();
     answer_items(stream, &batches, &mut items);
     undone_items(home, stream, &mut items);
+    steam_items(stream, &mut items);
     watch_items(home, history, &mut items);
     if let Some(since) = opts.since {
         items.retain(|i| i.when >= since);

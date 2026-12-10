@@ -89,6 +89,11 @@ enum Cmd {
         #[arg(long, default_value = semantic::DEFAULT_HOST)]
         host: String,
     },
+    /// Things Hestia does inside Steam
+    Steam {
+        #[command(subcommand)]
+        cmd: SteamCmd,
+    },
     /// Show the directory tree (tree.toml); --apply creates its folders
     Tree {
         #[arg(long)]
@@ -315,6 +320,29 @@ enum AuthCmd {
 }
 
 #[derive(Subcommand)]
+enum SteamCmd {
+    /// Add one non-Steam game to Steam. Add-only, refused while Steam runs, backed up first, undoable with `file --undo --batch ID`.
+    /// One JSON line: {"event":"added","name","appid","game_id","batch"} or {"event":"failed","kind":"refused"|"other","message"} (exit 1).
+    AddShortcut {
+        #[arg(long)]
+        name: String,
+        /// full path of the program (an executable file, or a .exe / .sh)
+        #[arg(long)]
+        exe: PathBuf,
+        /// folder to start it in (default: the program's folder)
+        #[arg(long)]
+        start_dir: Option<PathBuf>,
+        #[arg(long)]
+        launch_options: Option<String>,
+        /// the Steam folder (default: look in the usual places, refuse if there is more than one)
+        #[arg(long)]
+        steam_dir: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ViewsCmd {
     /// List views and how many files each matches
     List {
@@ -342,6 +370,9 @@ fn main() -> Result<()> {
         Cmd::File { tree, out, manifest, apply, undo, batch } => lifestream::tree::cmd_file(tree, &stream_dir(out)?, manifest, apply, undo, batch),
         Cmd::BackupState { share, notify } => lifestream::backup::cmd(share, notify),
         Cmd::LeftOut { share, limit } => lifestream::leftout::cmd(share, limit),
+        Cmd::Steam { cmd: SteamCmd::AddShortcut { name, exe, start_dir, launch_options, steam_dir, out } } => {
+            lifestream::steam::cmd_add(&name, &exe, start_dir.as_deref(), launch_options.as_deref(), steam_dir.as_deref(), &stream_dir(out)?)
+        }
         Cmd::Feed { since, limit, out } => lifestream::feed::cmd_feed(since, limit, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;

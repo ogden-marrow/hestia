@@ -33,7 +33,7 @@ Five pieces run on your computer.
 
 | Piece | What it is | Where |
 |---|---|---|
-| **Engine** | The brain. Ingests files into a stream, classifies them, plans and undoes moves, scans for secrets, talks to a local model, signs in to GitHub (token only in the system keyring) and finds, adopts or creates the home repo. No UI. Also a CLI (`lifestream`) whose engine commands print one JSON event per line. | `lifestream/` |
+| **Engine** | The brain. Ingests files into a stream, classifies them, plans and undoes moves, scans for secrets, talks to a local model, signs in to GitHub (token only in the system keyring) and finds, adopts or creates the home repo, and (only when asked) adds a non-Steam game to Steam's shortcut list, add-only, backed up and undoable (`steam.rs`). No UI. Also a CLI (`lifestream`) whose engine commands print one JSON event per line. | `lifestream/` |
 | **App** | The native window (Rune, GPU). Today, Questions, Files, History, Machine, Settings, and the launcher. Calls the engine; never does slow work on the UI thread (jobs layer). | `ui/` |
 | **Tray** | Small always-on presence: shows state, lets you open the app. | `tray/` |
 | **Watcher** | A systemd user timer (every few minutes, a setting) that, only when the computer is quiet, captures this machine's state (packages, allowlisted config, dotfiles, an allowlisted slice of desktop settings) into the home repo, commits it and pushes. Shipped inside Hestia, not copied into your repo; finds the repository from the one `home=` setting. | `packaging/libexec/` |

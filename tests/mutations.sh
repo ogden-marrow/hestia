@@ -76,5 +76,11 @@ mutate "an update runs while a backup holds its lock"     lifestream/src/update.
 mutate "an update switches to a build that does not start" lifestream/src/update.rs 'if install_sh(out, &src, &prefix, &["--smoke", &d], None).is_none() {' 'if false {' bash tests/update.sh
 mutate "updates keep every old build"                      lifestream/src/update.rs 'if !kept.contains(' 'if false && !kept.contains(' bash tests/update.sh
 
+mutate "adding a game to Steam goes ahead while Steam runs" lifestream/src/steam.rs '    if running() {
+        return refuse(CLOSE_STEAM);' '    if false && running() {
+        return refuse(CLOSE_STEAM);' rs steam_running_is_refused
+mutate "adding a game to Steam skips the backup"           lifestream/src/steam.rs 'Some(b) => Some(save_backup(&target.config, b, env.now)?),' 'Some(_) => Some(String::new()),' rs steam_backup_is_made
+mutate "adding a game to Steam modifies an existing entry"  lifestream/src/steam.rs 'new.extend(&base[..doc.close]);' 'new.extend(base[..doc.close].iter().map(|b| if *b == 0x80 { 0x81 } else { *b }));' rs steam_existing_entries
+
 echo; echo "killed $killed, survived $survived"
 [ "$survived" = 0 ]
