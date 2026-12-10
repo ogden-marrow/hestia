@@ -8,7 +8,14 @@ import St from 'gi://St';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+// Shell 51 deprecates Gio.DesktopAppInfo for GioUnix.DesktopAppInfo; fall back where it is missing
+let DesktopAppInfo = Gio.DesktopAppInfo;
+try {
+    DesktopAppInfo = (await import('gi://GioUnix?version=2.0')).default.DesktopAppInfo ?? DesktopAppInfo;
+} catch (_e) { /* older Shell */ }
+
 const WIDTH = 680;
+const ANSWER_MS = 1500; // an engine that has not answered by then is hung: restart it
 const ROW = 44;
 
 function palette() {
@@ -30,6 +37,7 @@ export class Launcher {
         this._grab = null;
         this._closing = false;
         this._rows = [];
+        this._timer = 0;
         this._waiting = false; // a query is out and its answer has not come back
         this._enterQueued = false; // Enter was pressed during that wait
     }
@@ -86,6 +94,7 @@ export class Launcher {
             this._hits = v.hits;
             this._sel = 0;
             this._waiting = false;
+            this._unwatch();
             this._render();
             // Enter pressed before this answer arrived opens the top result, never nothing
             if (this._enterQueued) { this._enterQueued = false; this._run(0); }
@@ -158,6 +167,8 @@ export class Launcher {
 
     close() {
         if (!this._actor || this._closing) return;
+        this._unwatch();
+        this._waiting = false;
         if (this._grab) { Main.popModal(this._grab); this._grab = null; }
         // focus goes back at once; the card quietly shrinks away
         this._closing = true;
@@ -178,6 +189,7 @@ export class Launcher {
     }
 
     destroy() {
+        this._unwatch();
         this.close();
         try { this._proc?.force_exit(); } catch (_e) { /* already gone */ }
         this._proc = null;
@@ -189,11 +201,32 @@ export class Launcher {
         if (!q.trim()) {
             this._hits = [];
             this._waiting = false;
+            this._unwatch();
             this._render();
             return;
         }
         this._waiting = true;
         this._send({q});
+        this._watch(q);
+    }
+
+    // A hung engine must never wedge the bar: no answer in time -> kill it, start a fresh one, ask again.
+    _watch(q) {
+        this._unwatch();
+        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ANSWER_MS, () => {
+            this._timer = 0;
+            if (!this._waiting || !this._actor) return GLib.SOURCE_REMOVE;
+            try { this._proc?.force_exit(); } catch (_e) { /* already gone */ }
+            this._proc = null;
+            this._send({q});
+            this._watch(q);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _unwatch() {
+        if (this._timer) GLib.source_remove(this._timer);
+        this._timer = 0;
     }
 
     _key(ev) {
@@ -239,7 +272,7 @@ export class Launcher {
         const size = 28;
         if (h.kind === 'app') {
             try {
-                const info = Gio.DesktopAppInfo.new_from_filename(h.path);
+                const info = DesktopAppInfo.new_from_filename(h.path);
                 const gicon = info?.get_icon();
                 if (gicon) return new St.Icon({gicon, icon_size: size});
             } catch (_e) { /* fall through */ }
