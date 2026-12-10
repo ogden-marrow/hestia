@@ -1,5 +1,5 @@
 //! Today: the screen Hestia opens on. What happened while you were away, what needs you,
-//! and where to jump back in.
+//! and the first question, answerable right here.
 
 use super::{greeting, style, Pane, State};
 use crate::design::{Role, Surface};
@@ -27,30 +27,60 @@ fn get_started(s: &State) -> Option<El> {
     if (home && scanned && launcher) || s.fixture {
         return None;
     }
-    let step = |n: u8, done: bool, title: &str, why: &str, action: Option<El>| -> El {
+    // Every step is visible with its state: done (tick), now (its button), locked (waits for the one before).
+    let step = |n: u8, done: bool, now: bool, title: &str, why: &str, action: Option<El>| -> El {
+        let ink = if done || !now { t.text_secondary } else { t.text };
         row().w_full().gap(d.pad()).center_y().py(d.gap() * 0.6)
             .child(text(if done { "✓".to_string() } else { n.to_string() }).font(style(&d, type_::TITLE)).color(if done { acc } else { t.text_secondary }).w(d.size(22.0)))
             .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-                .child(text(title.to_string()).font(style(&d, type_::BODY)).color(if done { t.text_secondary } else { t.text }))
-                .child(text(why.to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()))
-            .child(action.unwrap_or_else(|| col().size(1.0, 1.0)))
+                .child(text(title.to_string()).font(style(&d, type_::BODY)).color(ink))
+                .child(text(if now { why.to_string() } else if done { "Done".to_string() } else { format!("After step {}", n - 1) }).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()))
+            .child(if now { action.unwrap_or_else(|| col().size(1.0, 1.0)) } else { col().size(1.0, 1.0) })
     };
     let go = |key: &str, label: &str, f: fn(&mut State)| crate::questions::button(&d, key, label.to_string(), true, f);
-    // One step at a time: only the next thing to do, with how far along you are.
     let done_n = [home, scanned, launcher].iter().filter(|x| **x).count();
-    let next = if !home {
-        step(1, false, "Create your home repository", "The private git repository that holds everything of yours. Hestia will not scan until it exists, because it holds the list of places that must never be read.",
-            Some(go("gs-home", "Set it up", |s| { crate::welcome::open(s); s.wstep = 2; crate::account::begin(s); })))
-    } else if !scanned {
-        step(2, false, "Run your first scan", "Reads your folders and builds the stream. It never changes a file, and it runs by itself every night.",
-            Some(crate::questions::action(&d, "gs-scan", "Scan now", "Scanning…", true, s.jobs.running("scan"), |s: &mut State| s.start_scan())))
-    } else {
-        step(3, false, "Turn on Hestia Search", "Alt+Space from anywhere, and clipboard history. GNOME needs one log out and in after you turn it on.",
-            Some(crate::questions::action(&d, "gs-ext", "Turn on", "Turning on…", true, s.jobs.running("search-on"), |s: &mut State| s.turn_on_search())))
-    };
+    let steps = col().w_full().gap(d.gap() * 0.4)
+        .child(step(1, home, !home, "Create your home repository", "The private git repository that holds everything of yours. Hestia will not scan until it exists, because it holds the list of places that must never be read.",
+            Some(go("gs-home", "Set it up", |s| { crate::welcome::open(s); s.wstep = 2; crate::account::begin(s); }))))
+        .child(step(2, scanned, home && !scanned, "Run your first scan", "Reads your folders and builds the stream. It never changes a file, and it runs by itself every night.",
+            Some(crate::questions::action(&d, "gs-scan", "Scan now", "Scanning…", true, s.jobs.running("scan"), |s: &mut State| s.start_scan()))))
+        .child(step(3, launcher, home && scanned && !launcher, "Turn on Hestia Search", "Alt+Space from anywhere, and clipboard history. GNOME needs one log out and in after you turn it on.",
+            Some(crate::questions::action(&d, "gs-ext", "Turn on", "Turning on…", true, s.jobs.running("search-on"), |s: &mut State| s.turn_on_search()))));
     Some(col().w_full().padding(d.pad()).gap(d.gap() * 0.4).tile(&d)
         .child(text(format!("Get started · {done_n} of 3 done")).font(style(&d, type_::TITLE)).color(t.text))
-        .child(next))
+        .child(steps))
+}
+
+/// Before the first scan there is nothing to report: only the way in.
+pub fn first_run(s: &State) -> bool {
+    !s.fixture && (!lifestream::home::is_home(&s.repo_dir) || s.total == 0)
+}
+
+/// The first question, answerable here: the folder, the best guess as the one primary button, a second guess, and the way to the rest.
+fn first_question(s: &State) -> El {
+    let d = s.design;
+    let t = d.theme();
+    let folders = s.bundles.len();
+    let b = &s.bundles[0];
+    let all = crate::questions::choices(s, b);
+    let mut card = col().key("today-q").w_full().padding(d.pad()).gap(d.gap()).tile(&d)
+        .child(text(b.root.rsplit('/').next().unwrap_or(&b.root).to_string()).font(d.text(Role::Title)).color(t.text).wrap_anywhere().shrink())
+        .child(text(format!("{} · {}", count(b.ids.len(), "file", "files"), lifestream::human(b.size))).font(d.text(Role::Label)).color(t.text_secondary))
+        .child(text(crate::questions::sample_line(&b.samples, b.ids.len())).font(d.text(Role::Label)).color(t.text_secondary).wrap_anywhere().shrink());
+    for (i, c) in all.iter().take(2).enumerate() {
+        let kind = c.kind.clone();
+        let label = crate::kinds::label(&c.kind);
+        card = card.child(if i == 0 {
+            crate::questions::primary(&d, "today-accept", &format!("File as {label}"), move |s: &mut State| { s.qsel = 0; s.answer(&kind, &[]) })
+        } else {
+            crate::questions::button(&d, &format!("today-accept-{i}"), label, false, move |s: &mut State| { s.qsel = 0; s.answer(&kind, &[]) })
+        });
+    }
+    let more = if folders > 1 { format!("See all {folders} questions") } else { "Something else…".to_string() };
+    card = card.child(row().child(crate::questions::quiet(&d, "today-answer", &more, |s| { s.qsel = 0; s.go_pane(Pane::Questions) })));
+    col().w_full().gap(d.pad())
+        .child(text(format!("{} to look at", count(folders, "folder", "folders"))).font(d.text(Role::Title)).color(t.text))
+        .child(card)
 }
 
 /// The backup: silent when safe (the header says so), one card with one plain action when it is not.
@@ -112,27 +142,26 @@ pub fn panel(s: &State) -> El {
             .child(text("Nothing needs you.").font(d.text(Role::Title)).color(t.text))
             .child(text("Hestia will ask when it is unsure.").font(d.text(Role::Body)).color(t.text_secondary))
     } else {
-        let mut list = col().w_full().tile(&d);
-        for (i, b) in s.bundles.iter().take(3).enumerate() {
-            list = list.child(
-                row().key(format!("today-folder-{i}")).w_full().h(d.row_h() + d.gap()).px(d.item_px()).gap(d.pad()).center_y()
-                    .on_press(move |s: &mut State| { s.qsel = i; s.go_pane(Pane::Questions) })
-                    .border_sides([if i == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0], t.card_border)
-                    .child(text(b.root.rsplit('/').next().unwrap_or(&b.root).to_string()).font(d.text(Role::Body)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
-                    .child(text(count(b.ids.len(), "file", "files")).font(d.text(Role::Label)).color(t.text_secondary))
-                    .child(text("›".to_string()).font(d.text(Role::Body)).color(t.text_secondary)),
-            );
-        }
-        col().w_full().gap(d.pad())
-            .child(text(format!("{} to look at", count(folders, "folder", "folders"))).font(d.text(Role::Title)).color(t.text))
-            .child(list)
-            .child(row().child(crate::questions::button(&d, "today-answer", "Answer questions".into(), true, |s| s.pane = Pane::Questions)))
+        first_question(s)
     };
 
     // The numbers, quietly: one line, not a dashboard.
     let facts = text(format!("{} in your stream  ·  {} kept in history", count(live, "file", "files"), count(vanished, "file", "files")))
         .font(d.text(Role::Label)).color(t.text_secondary).wrap_anywhere().shrink();
 
+    if first_run(s) {
+        let hero = col().gap(d.gap())
+            .child(text(greeting().to_string()).font(d.text(Role::Display)).color(t.text))
+            .child(text("Let's get you set up. It takes a minute.".to_string()).font(d.text(Role::Body)).color(t.text_secondary));
+        let mut body = col().w_full().gap(d.section());
+        if !s.msg.is_empty() {
+            body = body.child(text(s.msg.clone()).font(d.text(Role::Label)).color(d.accent_color()).wrap_anywhere().shrink());
+        }
+        body = body.child(hero);
+        if let Some(g) = get_started(s) { body = body.child(g); }
+        return col().grow(1.0).shrink().min_w(0.0).padding(d.pad() * 2.0).panel(&d)
+            .child(row().w_full().grow(1.0).shrink().min_h(0.0).center().child(col().w_full().h_full().max_w(d.size(720.0)).scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).child(body)));
+    }
     let mut body = col().w_full().gap(d.section());
     if !s.msg.is_empty() {
         body = body.child(text(s.msg.clone()).font(d.text(Role::Label)).color(d.accent_color()).wrap_anywhere().shrink());
@@ -177,6 +206,14 @@ mod tests {
             s.backup = v.clone();
             assert_eq!(backup_status(&s).is_some(), matches!(v, Verdict::NeedsYou { .. }));
         }
+    }
+
+    #[test]
+    fn a_fresh_install_shows_only_the_way_in() {
+        let mut s = State { fixture: false, total: 0, repo_dir: std::env::temp_dir().join(format!("hestia-no-home-{}", std::process::id())), ..State::default() };
+        assert!(first_run(&s));
+        s.fixture = true;
+        assert!(!first_run(&s), "a populated fixture is not a first run");
     }
 
     #[test]

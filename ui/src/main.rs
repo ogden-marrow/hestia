@@ -839,6 +839,18 @@ mod tests {
     }
 
     #[test]
+    fn the_first_question_is_answered_on_today() {
+        let recs = vec![rec("a", "~/Downloads/A/x/1.dat")];
+        let mut st = State::with(recs, None);
+        st.fixture = true;
+        st.total = 5;
+        let mut rt = Runtime::new(st, view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("today-q").is_some(), "the first question sits on Today");
+        assert!(rt.find("today-answer").is_some(), "with the way to the rest");
+    }
+
+    #[test]
     fn the_questions_row_opens_the_queue() {
         let recs = vec![rec("a", "~/Downloads/App/x/1.dat")];
         let mut rt = Runtime::new(State::with(recs, None), view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
