@@ -23,7 +23,7 @@ the stream, a detail pane, a word filter, ask-by-meaning, and **teach** (type `k
 `document/manual help`; stored as a *human* decision that rules and models never overwrite).
 It edits only stream records, never your files.
 
-Meaning search (phase 1b, needs the local model from Ollama):
+Meaning search (phase 1b, needs Hestia's own on-device model runtime, see below):
 
 ```bash
 lifestream embed                       # embed names/tags of ~1.7k records (17 s, incremental)
@@ -34,6 +34,20 @@ lifestream ask dark souls save games   # ranked by meaning, not by words
   model on this machine: any non-loopback host is refused. Derived files (thumbnails)
   are skipped unless `--all`. Vectors live next to the stream
   (`~/.local/share/lifestream/emb-*.f32`), not in git.
+
+- **Hestia's own models** (#295). The engine talks to a private runtime on `http://127.0.0.1:11436`
+  (the `hestia-models.socket` user unit starts it when needed and it stops when idle), with models in
+  `~/.local/share/hestia/models`; it never uses, stops or changes the system Ollama (port 11434). Settings in
+  `~/.config/hestia/settings` override: `model_host=` (still loopback only), `model=` (the chat models, one or two names
+  separated by commas) and `embed_model=`. A model is not loaded while the graphics card is busy (under 3 GB of free
+  video memory or over 50% utilisation; read from `nvidia-smi` or AMD sysfs): the job says "Waiting for the graphics card" and
+  exits 75 to be tried again later. `lifestream suggest` keeps what it finished and stops quietly.
+  - `lifestream models status [--out STREAM]` prints one JSON line:
+    `{"host","private","up","starts_when_needed","runtime_missing":null|"sentence","waiting":null|"sentence"}`.
+  - `lifestream models pull NAME` downloads into that runtime only, one JSON line per step
+    (`{"event":"progress","model","status","completed","total"}`, then `{"event":"done"}` or `{"event":"error","message"}`).
+    It refuses names not in `packaging/models-allowlist.txt` (or chosen in the settings) and the system Ollama's port.
+  - `system::gather` (the System screen) gains `models_on_demand`, `models_missing` and `waiting_for_gpu`; nothing was removed.
 
 - **Views** are saved queries (`views/*.toml`): the paper's *substreams*. `views render`
   builds them as folders of **symlinks** under `~/.local/share/lifestream/views`
@@ -134,6 +148,33 @@ The one policy behind the desktop notification and the tray icon; the app can sh
 - Read-only without `--notify`; never prints file contents or paths.
 - `rehearsal`: the last restore rehearsal, from `<share>/hestia/rehearsal.json` (written weekly by `rehearse.sh`, see below): `{"age_days":3,"at":"2026-11-15T03:12:00Z","result":"passed"}`. `result` is `passed`, `failed`, or `never` (no readable result yet: then `at` and `age_days` are `null`). `age_days` is whole days since `at` (never negative). Only the time and the verdict are read; the file's sentences are never copied. It never changes `state` or `notify`. When `reason` is not `null` and the last check failed or is older than 14 days, `reason` gets a **second line** (separated by `\n`): `Your last restore check failed: ...` or `Your backup has not been checked by a restore for more than two weeks.` A healthy backup keeps `reason: null` whatever the rehearsal says; the app should show `rehearsal` itself ("Last restore check: passed 3 days ago", or "failed", or nothing for `never`).
 - `left_out` (#227): how much the backup leaves out, from the same lists `lifestream left-out` reads (below): `{"by_why":{"link_outside_home":0,"link_to_private":0,"private_by_rule":3,"too_large":1,"unreadable":0,"withheld_secret_file":0,"withheld_secret_lines":1},"count":5}`. Every reason is always present (0 when none). Counts only, never a path. It never changes `state`, `reason` or `notify`: something left out on purpose is not a failing backup.
+
+- `coverage` (#228): `{"missing":3}`: how many places `lifestream coverage` would suggest right now. A count only, never a path; it never changes `state`, `reason` or `notify`.
+
+## Backup coverage (`lifestream coverage`)
+
+```
+lifestream coverage [--home DIR] [--share DIR]
+```
+
+Read-only; prints one JSON object per **not-covered** item, then one summary line. Always exit 0 (nothing to suggest prints only the summary). `--home` is the home folder to look at (default `$HOME`; tests use a temp folder). `--share` is accepted and ignored.
+
+```
+{"path":".bashrc","why":"your shell settings","kind":"shell","safe":true,"covered":false}
+{"covered":2,"event":"summary","missing":1}
+```
+
+| field | meaning |
+|---|---|
+| `path` | relative to the home folder: exactly what the add-path flow takes (`~/` + path) |
+| `why` | one plain sentence naming what it is |
+| `kind` | `shell`, `git`, `app_config`, `desktop`, `packages`, `games`. New kinds may be added |
+| `safe` | `false` when the deny-list refuses something inside this folder (a token file in an app's config): show it with a warning, not as one click; the capture would drop that file anyway |
+| `covered` | always `false` (only missing items are listed) |
+
+Summary (always last): `covered` = places that exist here and are captured (a listed folder covers what is in it; GNOME settings via dconf and the package list count as covered when dconf and dpkg are present, `capture.sh` always takes them), `missing` = the number of item lines.
+
+What is compared: the capture list of this machine (`<home repo>/applications/linux/<ID>/<VERSION_ID>/capture-paths.txt`, the home repository from `home=` in `~/.config/hestia/settings`, else `~/Home`; a new OS version uses the nearest other version's list, like `watch.sh`; no list means nothing is captured) against ONE table in `lifestream/src/coverage.rs`: shell files, git config, settings of installed apps, user fonts, themes and icons, the Steam library list. An app's settings are suggested only when the app is installed (a program of that name on `PATH`, or a `.desktop` entry named for it). Only places that exist, are non-empty and readable are suggested; a link must resolve inside the home folder; a folder over 50 MB, 2000 entries or 4 levels is not suggested. Anything `deny::capture_refused` refuses is never named. Adding stays the existing add-path flow (which checks the deny-list again). Never printed: file contents.
 
 ## Left out and why (`lifestream left-out`)
 

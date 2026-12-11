@@ -1,0 +1,9 @@
+[Unit]
+Description=Hestia's on-device models: the front door (this computer only; starts the runtime when something knocks)
+
+[Socket]
+ListenStream=127.0.0.1:11436
+Service=hestia-models-proxy.service
+
+[Install]
+WantedBy=sockets.target

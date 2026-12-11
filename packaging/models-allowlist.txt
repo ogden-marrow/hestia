@@ -1,0 +1,5 @@
+# The only models `lifestream models pull` will download into Hestia's private model runtime (one name per line).
+# The model chosen in ~/.config/hestia/settings (model= / embed_model=) is allowed too. Nothing else is, ever.
+nomic-embed-text
+qwen3:4b-instruct-2507-q4_K_M
+qwen3.5:4b

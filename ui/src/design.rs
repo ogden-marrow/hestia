@@ -110,6 +110,30 @@ fn tone(l: f32, c: f32, h: f32, dark: bool) -> Color {
     if dark { oklch(l + 0.04, c * 0.78, h) } else { oklch(l, c, h) }
 }
 
+/// WCAG contrast ratio of two opaque colours (`Color` is linear sRGB: `luminance` is the relative luminance).
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (x, y) = (a.luminance() + 0.05, b.luminance() + 0.05);
+    x.max(y) / x.min(y)
+}
+
+/// The label colour on a solid accent: white, or near-black where that reads better.
+fn label_on(accent: Color, dark: bool) -> Color {
+    let (white, ink) = (oklch(0.99, 0.0, 0.0), oklch(0.16, 0.0, 0.0));
+    if dark { if contrast(ink, accent) >= contrast(white, accent) { ink } else { white } } else { white }
+}
+
+/// Nudge an accent's lightness (same hue and chroma) until its button label reads at 4.5:1: darker with a white label
+/// in light mode (which also keeps the accent 3:1 against a white card), lighter with a dark label in dark mode.
+fn fit(accent: Color, dark: bool) -> Color {
+    let [mut l, a, b, alpha] = accent.to_oklab();
+    for _ in 0..40 {
+        let c = Color::from_oklab([l, a, b, alpha]);
+        if contrast(label_on(c, dark), c) >= 4.5 { return c; }
+        l += if dark { 0.01 } else { -0.01 };
+    }
+    accent
+}
+
 fn pick(a: Accent, system: Color, dark: bool) -> Color {
     match a {
         Accent::System => system,
@@ -127,7 +151,7 @@ impl Design {
     /// Light, dark or auto (the desktop's setting), the chosen accent, spacing and text size.
     pub fn build(s: &Settings, desktop: (bool, Color)) -> Design {
         let dark = match s.scheme { Scheme::Auto => desktop.0, Scheme::Light => false, Scheme::Dark => true };
-        Design { density: s.density, type_scale: s.text, dark, accent: pick(s.accent, desktop.1, dark) }
+        Design { density: s.density, type_scale: s.text, dark, accent: fit(pick(s.accent, desktop.1, dark), dark) }
     }
 
     pub fn theme(&self) -> Theme {
@@ -140,6 +164,7 @@ impl Design {
             t.control_track = oklcha(1.0, 0.0, 0.0, 0.07);
         } else {
             t.bg = oklch(0.9, 0.003, 260.0);
+            t.text_secondary = oklch(0.4, 0.01, 265.0);
             t.card = oklch(0.998, 0.0, 0.0);
             t.card_border = oklcha(0.15, 0.01, 265.0, 0.30);
             t.control_off = oklcha(0.2, 0.01, 265.0, 0.10);
@@ -179,7 +204,7 @@ impl Design {
 
     /// Text on top of a solid accent fill.
     pub fn on_accent(&self) -> Color {
-        oklch(0.99, 0.0, 0.0)
+        label_on(self.accent, self.dark)
     }
 
     /// Height of a list row or a button.
@@ -285,6 +310,33 @@ impl Surface for El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ratio(a: Color, b: Color) -> f32 { contrast(a, b) }
+
+    /// Text is readable (4.5:1) and every control and mark is visible (3:1) in light and dark, on every accent.
+    #[test]
+    fn contrast_holds_for_every_theme_and_accent() {
+        let mut bad: Vec<String> = vec![];
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            for accent in Accent::ALL {
+                let d = Design::build(&Settings { scheme, accent, ..Settings::default() }, (true, oklch(0.7, 0.19, 5.0)));
+                let t = d.theme();
+                let mut check = |what: &str, fg: Color, bg: Color, min: f32| {
+                    let r = ratio(fg, bg);
+                    if r < min { bad.push(format!("{scheme:?}/{accent:?}: {what} {r:.2} < {min}")); }
+                };
+                check("text on background", t.text, t.bg, 4.5);
+                check("text on card", t.text, t.card, 4.5);
+                check("secondary text on background", t.text_secondary, t.bg, 4.5);
+                check("secondary text on card", t.text_secondary, t.card, 4.5);
+                check("button label on accent", d.on_accent(), d.accent_color(), 4.5);
+                check("accent on card", d.accent_color(), t.card, 3.0);
+                check("danger text on card", d.danger(), t.card, 4.5);
+                check("ok mark on card", d.ok(), t.card, 3.0);
+            }
+        }
+        assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
+    }
 
     #[test]
     fn spacing_is_on_the_4pt_grid() {

@@ -36,6 +36,16 @@ grep -qx "ExecStart=$PREFIX/libexec/hestia/rehearse.sh" "$unit/hestia-rehearse.s
 grep -q '^OnCalendar=weekly' "$unit/hestia-rehearse.timer" && grep -q '^Persistent=true' "$unit/hestia-rehearse.timer" && grep -q '^RandomizedDelaySec=' "$unit/hestia-rehearse.timer" || fail "the rehearsal timer is not weekly, persistent and randomized"
 grep -q '^IOSchedulingClass=idle' "$unit/hestia-rehearse.service" && grep -q '^Nice=' "$unit/hestia-rehearse.service" && grep -q '^ConditionACPower=true' "$unit/hestia-rehearse.service" || fail "the rehearsal runs at full priority or on battery"
 grep -q "systemctl --user enable hestia-rehearse.timer" "$T/calls.log" || fail "the rehearsal timer was not enabled"
+# Hestia's own model runtime (#295): its own port and folder, polite, on demand, never the system Ollama
+for u in hestia-models.service hestia-models.socket hestia-models-proxy.service; do [ -f "$unit/$u" ] || fail "$u missing"; done
+grep -qx "ListenStream=127.0.0.1:11436" "$unit/hestia-models.socket" || fail "the models socket must listen on loopback 11436 only"
+grep -qx "Environment=OLLAMA_MODELS=%h/.local/share/hestia/models" "$unit/hestia-models.service" || fail "the models service must keep its models in Hestia's own folder"
+for k in OLLAMA_KEEP_ALIVE=2m OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 Nice=19 IOSchedulingClass=idle Restart=on-failure StopWhenUnneeded=yes; do grep -qx "\(Environment=\)\?$k" "$unit/hestia-models.service" || fail "the models service lacks $k"; done
+grep -q "Hestia's on-device models need Ollama installed; slice 2 will bundle it" "$unit/hestia-models.service" || fail "the models service has no plain sentence for a missing Ollama"
+grep -rn '11434\|ollama\.service' "$unit"/hestia-models* && fail "a models unit names the system Ollama's port or service"
+grep -q "systemctl --user enable hestia-models.socket" "$T/calls.log" || fail "the models socket was not enabled"
+grep -q "enable hestia-models.service\|enable --now hestia-models.service\|start hestia-models.service" "$T/calls.log" && fail "the models runtime must start on demand, not at install"
+if command -v systemd-analyze >/dev/null; then systemd-analyze --user verify "$unit/hestia-models.service" "$unit/hestia-models.socket" "$unit/hestia-models-proxy.service" 2>&1 | grep -i "hestia-models" && fail "systemd-analyze verify complains about the models units"; fi
 grep -q "Exec=" "$HOME/.local/share/applications/app.hestia.Hestia.desktop" || fail "no desktop entry"
 [ -d "$HOME/.local/share/gnome-shell/extensions/hestia-clipboard@hestia.app" ] || fail "the shell extension was not installed"
 grep -q "systemctl --user enable hestia-watch.timer" "$T/calls.log" || fail "the watch timer was not enabled"
@@ -88,6 +98,7 @@ echo "$out" | grep -q "dry run" || fail "bootstrap did not say it was a dry run"
 # 6. uninstall leaves the person's own things alone
 bash "$here/uninstall.sh" >/dev/null || fail "uninstall failed"
 for b in hestia hestia-tray lifestream; do [ ! -e "$PREFIX/bin/$b" ] || fail "$b survived uninstall"; done
+[ ! -e "$unit/hestia-models.service" ] && [ ! -e "$unit/hestia-models.socket" ] && [ ! -e "$unit/hestia-models-proxy.service" ] || fail "the models units survived uninstall"
 [ ! -e "$PREFIX/libexec/hestia" ] && [ ! -e "$unit/hestia-watch.timer" ] && [ ! -e "$unit/hestia-rehearse.timer" ] && [ ! -e "$unit/hestia-rehearse.service" ] || fail "libexec or units survived uninstall"
 [ "$(cat "$HESTIA_HOME/notes.txt")" = "mine" ] && [ -d "$HESTIA_HOME/.git" ] || fail "uninstall touched the home repository"
 [ ! -e "$PREFIX/lib/hestia" ] && [ ! -e "$XDG_DATA_HOME/hestia/install.json" ] || fail "uninstall left the build folders or install.json behind"

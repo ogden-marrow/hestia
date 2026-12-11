@@ -349,7 +349,7 @@ pub fn panels(s: &State) -> Vec<El> {
                     .on_press(|s: &mut State| s.f_year = !s.f_year).child(toggle(&d, s.f_year)))
                 .child(row().w_full().gap(d.gap()).flex_wrap()
                     .child(button(&d, "f-save", "Save".into(), true, |s: &mut State| s.save_folder()))
-                    .child(button(&d, "f-delete", "Stop using this folder".into(), false, |s: &mut State| s.delete_folder())));
+                    .child(crate::questions::danger_button(&d, "f-delete", "Stop using this folder".into(), |s: &mut State| s.delete_folder())));
         }
         e
     };
@@ -487,8 +487,12 @@ pub fn panels(s: &State) -> Vec<El> {
                 prev = prev.child(col().w_full().padding(d.item_px()).gap(d.gap()).tile(&d)
                     .child(text(format!("Move {} files now? You can put them back right after.", p.moves.len())).font(style(&d, type_::LABEL)).color(t.text).wrap_anywhere().shrink())
                     .child(row().w_full().gap(d.gap())
-                        .child(crate::questions::action(&d, "f-confirm", &format!("Yes, move {} files", p.moves.len()), "Moving files…", true, s.jobs.running("file"), |s: &mut State| s.file_now()))
-                        .child(button(&d, "f-cancel", "Cancel".into(), false, |s: &mut State| s.confirm_move = false))));
+                        .child(button(&d, "f-cancel", "Cancel  Esc".into(), false, |s: &mut State| s.confirm_move = false))
+                        .child(if s.jobs.running("file") {
+                            crate::questions::action(&d, "f-confirm", "", "Moving files…", false, true, |_: &mut State| {})
+                        } else {
+                            crate::questions::danger_button(&d, "f-confirm", format!("Move {} files", p.moves.len()), |s: &mut State| s.file_now())
+                        })));
             }
         }
         None => {

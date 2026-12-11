@@ -26,8 +26,10 @@ lay() { # put down what an install leaves, plus things that are the person's own
   mkdir -p "$HOME/.local/lib/hestia/builds/1-new/bin" "$HOME/.local/lib/hestia/builds/0-old/bin"; ln -sfn builds/1-new "$HOME/.local/lib/hestia/current"
   echo '{"build_id":"abc12345"}' > "$HOME/.local/share/hestia/install.json"
   echo '{"text":"copied"}' > "$HOME/.local/share/hestia/clipboard.jsonl"; echo x > "$HOME/.local/share/hestia/launches.tsv"
+  mkdir -p "$HOME/.local/share/hestia/models/blobs"; echo big > "$HOME/.local/share/hestia/models/blobs/m1"
   echo "scheme=dark" > "$HOME/.config/hestia/settings"; echo "mine" > "$HOME/Home/notes.txt"
   touch "$HOME/.config/systemd/user/hestia-watch.timer" "$HOME/.config/systemd/user/hestia-watch.timer.d/hestia.conf" "$HOME/.config/systemd/user/hestia-rehearse.timer" "$HOME/.config/systemd/user/hestia-rehearse.service"
+  touch "$HOME/.config/systemd/user/hestia-models.service" "$HOME/.config/systemd/user/hestia-models.socket" "$HOME/.config/systemd/user/hestia-models-proxy.service"
 }
 
 lay; : > "$T/calls.log"
@@ -36,6 +38,11 @@ bash "$here/uninstall.sh" >/dev/null
 [ ! -e "$HOME/.config/systemd/user/hestia-watch.timer" ] && [ ! -e "$HOME/.config/systemd/user/hestia-watch.timer.d" ] || fail "units and overrides were not removed"
 [ ! -e "$HOME/.config/systemd/user/hestia-rehearse.timer" ] && [ ! -e "$HOME/.config/systemd/user/hestia-rehearse.service" ] || fail "the restore rehearsal timer was not removed"
 grep -q "disable --now .*hestia-rehearse.timer" "$T/calls.log" || fail "the restore rehearsal timer was not stopped"
+for u in hestia-models.service hestia-models.socket hestia-models-proxy.service; do [ ! -e "$HOME/.config/systemd/user/$u" ] || fail "$u was not removed"; done
+grep -q "disable --now hestia-models.socket" "$T/calls.log" || fail "the models socket was not stopped"
+grep -q "stop hestia-models-proxy.service hestia-models.service" "$T/calls.log" || fail "Hestia's model runtime was not stopped"
+grep -i "ollama" "$T/calls.log" && fail "uninstall touched something called ollama (the system Ollama is not Hestia's)"
+[ "$(cat "$HOME/.local/share/hestia/models/blobs/m1")" = "big" ] || fail "downloaded models must survive an uninstall without --purge"
 [ ! -e "$HOME/.local/share/hestia/clipboard.jsonl" ] || fail "the clipboard history survived an uninstall"
 [ ! -e "$HOME/.local/lib/hestia" ] && [ ! -e "$HOME/.local/share/hestia/install.json" ] || fail "the build folders (installed and kept for rollback) or install.json survived an uninstall"
 [ -f "$HOME/.config/hestia/settings" ] && [ -f "$HOME/.local/share/hestia/launches.tsv" ] || fail "settings and data must survive without --purge"
@@ -46,6 +53,7 @@ grep -q "gsettings set org.gnome.shell enabled-extensions \\['other@example'\\]"
 lay
 bash "$here/uninstall.sh" --purge >/dev/null
 [ ! -e "$HOME/.config/hestia" ] && [ ! -e "$HOME/.local/share/hestia" ] || fail "--purge did not delete settings and data"
+[ ! -e "$HOME/.local/share/hestia/models" ] || fail "--purge did not delete the downloaded models"
 [ "$(cat "$HOME/Home/notes.txt")" = "mine" ] || fail "--purge touched the home repository"
 
 # install.sh refuses path characters that could change a systemd unit, before it builds or writes anything
