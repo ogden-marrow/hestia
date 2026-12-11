@@ -334,12 +334,21 @@ impl State {
                 folders += 1;
             }
         }
-        match lifestream::teach(&stream, &ids, kind, tags) {
-            Ok(recs) => {
-                self.recs = recs;
+        let home = files::home();
+        let excluded = lifestream::tree::excluded(&self.repo_dir).unwrap_or_default();
+        let into = lifestream::FileInto { home: &home, tree: &self.tree, excluded: &excluded };
+        match lifestream::teach_and_file(&stream, &ids, kind, tags, &into) {
+            Ok(a) => {
+                self.recs = a.recs;
                 self.refresh_derived();
+                self.reload_feed();
                 self.teach.clear();
-                self.msg = format!("{} files in {} folder{} → {}", ids.len(), folders, if folders == 1 { "" } else { "s" }, kind.to_lowercase());
+                let n = format!("{} files in {} folder{} → {}", ids.len(), folders, if folders == 1 { "" } else { "s" }, kind.to_lowercase());
+                self.msg = match (a.moved, a.failed.len()) {
+                    (0, 0) => n,
+                    (m, 0) => format!("{n}; filed {m}. Undo is in What happened"),
+                    (m, f) => format!("{n}; filed {m}, {f} stayed where they were"),
+                };
             }
             Err(e) => self.msg = format!("not saved: {e}"),
         }
@@ -468,10 +477,13 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             .child(text(status_text).font(style(&d, type_::LABEL)).color(if matches!(s.backup, backup::Verdict::NeedsYou { .. }) { d.danger() } else { t.text_secondary })));
 
     // The status strip is only for what is happening or what just happened (press to dismiss); at rest there is none.
-    let footer = (s.jobs.any() || !s.msg.is_empty()).then(|| row().w_full().h(d.size(24.0)).px(pad).center_y().fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.card_border)
-        .child(text(format!("{}{}", if s.jobs.any() { "●  " } else { "" }, s.msg)).key("status").font(style(&d, type_::LABEL)).color(acc).grow(1.0).shrink().min_w(0.0).truncate()
-            .on_press(|s: &mut State| if !s.jobs.any() { s.msg.clear() })));
+    // A failure looks like one (danger colour, a mark, wraps to be read whole) and stays until you dismiss it.
+    let bad = !s.jobs.any() && is_error(&s.msg);
+    let footer = (s.jobs.any() || !s.msg.is_empty()).then(|| row().w_full().min_h(d.size(24.0)).px(pad).py(if bad { d.gap() } else { 0.0 }).gap(d.gap()).center_y().fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], if bad { d.danger() } else { t.card_border })
+        .child(text(format!("{}{}", if s.jobs.any() { "●  " } else if bad { "⚠  " } else { "" }, s.msg)).key("status").font(style(&d, type_::LABEL)).color(if bad { d.danger() } else { acc }).grow(1.0).shrink().min_w(0.0)
+            .wrap_anywhere().on_press(|s: &mut State| if !s.jobs.any() { s.msg.clear() }))
+        .children(bad.then(|| text("Dismiss".to_string()).key("status-dismiss").font(style(&d, type_::LABEL)).color(t.text_secondary).on_press(|s: &mut State| s.msg.clear()))));
 
     let views = sidebar::panel(s);
 
@@ -592,7 +604,19 @@ fn system_panel(s: &State) -> El {
 }
 
 /// Ctrl+, opens Settings and Ctrl+F opens Search, from anywhere; arrow keys move through time on the time view.
+/// Whether a status message reports a failure: those are red and stay until dismissed.
+pub(crate) fn is_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["couldn't", "could not", "can't", "cannot", "not saved", "failed", "does not exist", "no stream", "isn't", "is not", "didn't", "nothing was put back", "refused", "unable"]
+        .iter().any(|w| m.contains(w))
+}
+
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Esc backs out of a confirmation before anything else
+    if matches!(ev.key, Key::Escape) && s.confirm_move {
+        s.confirm_move = false;
+        return true;
+    }
     if ev.is_command(',') {
         s.go_pane(Pane::Settings);
         return true;
@@ -600,6 +624,19 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('f') {
         s.go_pane_focused(Pane::Ask, tx); // the search box gets the focus, so typing and Enter work at once
         return true;
+    }
+    if s.pane == Pane::Questions && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+        // keys typed into the "own kind" field stay the field's; these are what is left
+        if let Key::Text(t) = &ev.key {
+            match t.as_str() {
+                "1" | "2" | "3" => {
+                    if let Some(kind) = questions::kind_for_key(s, t.parse().unwrap_or(0)) { s.answer(&kind, &[]); }
+                    return true;
+                }
+                "s" | "S" => { s.skip_question(); return true; }
+                _ => {}
+            }
+        }
     }
     if s.pane != Pane::Time {
         return false;
@@ -787,6 +824,7 @@ fn main() {
             ("ask", |s| scene(s, Pane::Ask)),
             ("ask-empty", |s| { scene(s, Pane::Ask); s.ask.text.clear(); }),
             ("machine", |s| { scene(s, Pane::Machine); s.reload_machine() }),
+            ("machine-left-out", |s| { scene(s, Pane::Machine); s.reload_machine(); s.mcat = s.mach.len() }),
             ("welcome", |s| scene(s, Pane::Welcome)),
             ("welcome-key", |s| { s.wstep = 3; scene(s, Pane::Welcome) }),
             ("settings", |s| scene(s, Pane::Settings)),
@@ -854,6 +892,53 @@ mod tests {
         }
     }
 
+    fn agreeing(s: &mut State, root: &str, kind: &str) {
+        use lifestream::bundle::{Cached, Suggestion};
+        let g = |m: &str| Suggestion { model: m.into(), kind: kind.into(), what: String::new() };
+        s.suggestions.insert(root.to_string(), Cached { fingerprint: "f".into(), kinds: String::new(), suggestions: vec![g("a"), g("b")] });
+    }
+
+    #[test]
+    fn number_keys_answer_and_s_skips_and_confirm_all_files_what_both_models_agree_on() {
+        use rune::{KeyEvent, Mods};
+        let d = std::env::temp_dir().join(format!("ls-ui-q-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let stream = d.join("stream");
+        let recs = vec![rec("a", "~/Downloads/A/x/1.dat"), rec("b", "~/Other/B/y/2.dat"), rec("c", "~/More/C/z/3.dat")];
+        lifestream::write_all(&stream, &recs).unwrap();
+        let mut s = State::with(recs, Some(stream.clone()));
+        s.settings.siblings = false;
+        for r in ["~/Downloads/A/x", "~/Other/B/y", "~/More/C/z"] { agreeing(&mut s, r, "software/app-bundle"); }
+        let mut rt = Runtime::new(s, view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        rt.on_key = Some(on_key);
+        rt.state.pane = Pane::Questions;
+        rt.frame(0.0);
+        assert!(rt.find("confirm-agreed").is_some(), "three folders agree: one button confirms them all");
+        let key = |rt: &mut Runtime<State>, k: &str| { rt.key(KeyEvent { key: Key::Text(k.into()), mods: Mods::default() }); rt.frame(0.1); };
+        key(&mut rt, "s");
+        assert_eq!(rt.state.skipped.len(), 1, "S skips the question");
+        assert_eq!(rt.state.bundles.len(), 3, "a skipped folder stays in the queue, at the back");
+        key(&mut rt, "1");
+        assert_eq!(rt.state.bundles.len(), 2, "1 files the folder as the best guess");
+        rt.state.confirm_agreed();
+        assert!(rt.state.bundles.iter().all(|b| rt.state.skipped.contains(&b.root)) || rt.state.bundles.is_empty(), "everything left was skipped");
+        let filed = load_all(&stream).unwrap().iter().filter(|r| r.by.tier == "human").count();
+        assert!(filed >= 2, "{filed}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_first_question_is_answered_on_today() {
+        let recs = vec![rec("a", "~/Downloads/A/x/1.dat")];
+        let mut st = State::with(recs, None);
+        st.fixture = true;
+        st.total = 5;
+        let mut rt = Runtime::new(st, view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("today-q").is_some(), "the first question sits on Today");
+        assert!(rt.find("today-answer").is_some(), "with the way to the rest");
+    }
+
     #[test]
     fn the_questions_row_opens_the_queue() {
         let recs = vec![rec("a", "~/Downloads/App/x/1.dat")];
@@ -864,7 +949,7 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(0.1);
         assert_eq!(rt.state.pane, Pane::Questions);
-        assert!(rt.find("bundle-0").is_some(), "the folder shows as a question");
+        assert!(rt.find("bundle-0").is_some(), "the folder shows as the current question");
     }
 }
 

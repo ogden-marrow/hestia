@@ -1,0 +1,10 @@
+[Unit]
+Description=Hestia's on-device models: hands requests to the private runtime and lets it stop when idle
+Requires=hestia-models.service
+After=hestia-models.service
+
+[Service]
+Nice=19
+IOSchedulingClass=idle
+# no request for 5 minutes: this stops, and the runtime (StopWhenUnneeded) stops with it. The next request starts both again.
+ExecStart=/bin/sh -c 'p=$$(command -v systemd-socket-proxyd || ls /usr/lib/systemd/systemd-socket-proxyd /lib/systemd/systemd-socket-proxyd 2>/dev/null | head -n 1); [ -n "$$p" ] || { echo "systemd-socket-proxyd is missing" >&2; exit 78; }; exec "$$p" --exit-idle-time=5min 127.0.0.1:11437'
