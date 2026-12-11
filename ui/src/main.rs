@@ -431,6 +431,13 @@ impl State {
         self.reload_domains();
         self.msg = "your home repository is ready".into();
     }
+    /// Download the search model into Hestia's own runtime (`lifestream models pull`), as a job.
+    fn setup_models(&mut self) {
+        self.msg = "setting up on-device models: this downloads a small model once".into();
+        self.jobs.start("models-pull", None, || {
+            jobs::run(std::process::Command::new(engine::bin()).args(["models", "pull", lifestream::semantic::DEFAULT_MODEL]), "setting up the models").map(|_| "on-device models are ready".to_string())
+        });
+    }
     fn turn_on_search(&mut self) {
         self.msg = "turning on Hestia Search…".into();
         self.jobs.start("search-on", None, || Ok(setup::enable_extension()));
@@ -563,6 +570,18 @@ fn system_panel(s: &State) -> El {
         else { "installed" }
     };
     let mut models = card("Models");
+    // what the engine says about Hestia's own runtime, in its own plain sentences
+    if let Some(w) = &st.waiting_for_gpu {
+        models = models.child(text(format!("Waiting for the graphics card… {w}")).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
+    }
+    if let Some(m) = &st.models_missing {
+        models = models.child(text(m.clone()).font(style(&d, type_::LABEL)).color(d.danger()).wrap_anywhere().shrink());
+    } else if st.models_on_demand && st.loaded.is_empty() {
+        models = models.child(text("Models start when needed.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary));
+    }
+    if st.installed.is_empty() && st.models_missing.is_none() {
+        models = models.child(row().child(questions::action(&d, "models-setup", "Set up on-device models", "Setting up…", true, s.jobs.running("models-pull"), |s: &mut State| s.setup_models())));
+    }
     if st.installed.is_empty() {
         models = models.child(text(if st.ollama_up { "No models installed yet." } else { "Models are off. Turn them on to get folder suggestions and search by meaning." }).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
     }
