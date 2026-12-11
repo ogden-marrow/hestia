@@ -1,6 +1,6 @@
 //! One design language, informed by the classic Mac OS: crisp 1-pixel rules instead of shadows,
 //! flat panes that meet edge to edge, solid highlights, small corner radii, and nothing floating.
-//! The user chooses light, dark or auto, an accent colour, spacing and text size.
+//! The user chooses light, dark or auto, an accent color, spacing and text size.
 //!
 //! This file is the single source for every visual token; `docs/DESIGN.md` explains why each
 //! value is what it is. Screens never write a literal size, radius, weight or duration: they ask

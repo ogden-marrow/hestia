@@ -79,5 +79,11 @@ mutate "the models default back to the system Ollama's port" lifestream/src/mode
 mutate "a busy graphics card no longer defers a model load" lifestream/src/models.rs 'if let Gpu::Busy(why) = gpu_check(drm) {' 'if let Gpu::Busy(why) = Gpu::Unknown {' cargo test -p lifestream --test models a_busy_graphics_card
 mutate "models pull accepts any model name"                lifestream/src/models.rs 'listed || name == embed_model_from(settings)' 'true || name == embed_model_from(settings)' cargo test -p lifestream --test models pull_goes_only
 
+mutate "adding a game to Steam goes ahead while Steam runs" lifestream/src/steam.rs '    if running() {
+        return refuse(CLOSE_STEAM);' '    if false && running() {
+        return refuse(CLOSE_STEAM);' rs steam_running_is_refused
+mutate "adding a game to Steam skips the backup"           lifestream/src/steam.rs 'Some(b) => Some(save_backup(&target.config, b, env.now)?),' 'Some(_) => Some(String::new()),' rs steam_backup_is_made
+mutate "adding a game to Steam modifies an existing entry"  lifestream/src/steam.rs 'new.extend(&base[..doc.close]);' 'new.extend(base[..doc.close].iter().map(|b| if *b == 0x80 { 0x81 } else { *b }));' rs steam_existing_entries
+
 echo; echo "killed $killed, survived $survived"
 [ "$survived" = 0 ]
