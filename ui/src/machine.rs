@@ -253,7 +253,7 @@ pub fn panels(s: &State) -> Vec<El> {
             .child(text(if s.left_out.is_empty() { "None".to_string() } else { s.left_out.len().to_string() }).font(style(&d, type_::LABEL)).color(t.text_secondary)),
     );
     let left = col().w(240.0).padding(d.gap()).gap(d.gap()).side(&d)
-        .child(text("Backup").font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).py(d.gap() * 0.5))
+        // no title here: the tab above already says Backup
         .child(cats);
 
     let cat = s.mach.get(s.mcat);

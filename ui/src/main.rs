@@ -211,7 +211,7 @@ fn home_repo() -> PathBuf {
     if guess.join("manifest/rules.toml").exists() { guess } else { std::env::current_dir().unwrap_or(guess) }
 }
 
-/// The desktop's light/dark setting and accent colour (GNOME settings, read-only).
+/// The desktop's light/dark setting and accent color (GNOME settings, read-only).
 fn desktop() -> (bool, Color) {
     let read = |key: &str| -> String {
         if cfg!(test) {
@@ -874,6 +874,22 @@ mod tests {
         let human_filed = back.iter().filter(|r| r.by.tier == "human" && r.kind == "software/app-bundle").count();
         assert_eq!(human_filed, 2, "both files in the folder are filed");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// One spelling (American) in everything a person reads.
+    #[test]
+    fn copy_uses_american_spelling() {
+        let banned = ["colour", "behaviour", "organis", "authoris", "favourite", "centre", "customis"];
+        for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_none_or(|x| x != "rs") { continue }
+            let src = std::fs::read_to_string(&p).unwrap();
+            for (n, line) in src.lines().enumerate() {
+                if line.contains("banned =") || line.trim_start().starts_with("//") || line.contains("fn ") { continue }
+                let l = line.to_lowercase();
+                assert!(!banned.iter().any(|w| l.contains(w)), "{}:{}: {line}", p.display(), n + 1);
+            }
+        }
     }
 
     fn agreeing(s: &mut State, root: &str, kind: &str) {

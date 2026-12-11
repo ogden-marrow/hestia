@@ -1,6 +1,6 @@
 //! The app's icons: crisp 16-pixel pictures with 1-pixel lines and square ends, drawn on the
 //! pixel grid like the classic Mac's. Each says what the thing is at a glance (a folder looks like
-//! a folder), and takes the colour of the text beside it.
+//! a folder), and takes the color of the text beside it.
 
 use rune::Icon;
 
@@ -10,7 +10,7 @@ macro_rules! icon {
     };
 }
 
-// The app mark: the pixel flame, one colour (the same picture as the launcher and tray icon).
+// The app mark: the pixel flame, one color (the same picture as the launcher and tray icon).
 icon!(FLAME, r#"<rect x="7" y="2" width="2" height="1" fill="currentColor"/><rect x="7" y="3" width="2" height="1" fill="currentColor"/><rect x="6" y="4" width="4" height="1" fill="currentColor"/><rect x="6" y="5" width="4" height="1" fill="currentColor"/><rect x="11" y="5" width="1" height="1" fill="currentColor"/><rect x="5" y="6" width="5" height="1" fill="currentColor"/><rect x="11" y="6" width="2" height="1" fill="currentColor"/><rect x="4" y="7" width="9" height="1" fill="currentColor"/><rect x="4" y="8" width="2" height="1" fill="currentColor"/><rect x="10" y="8" width="2" height="1" fill="currentColor"/><rect x="3" y="9" width="3" height="1" fill="currentColor"/><rect x="10" y="9" width="3" height="1" fill="currentColor"/><rect x="3" y="10" width="3" height="1" fill="currentColor"/><rect x="10" y="10" width="3" height="1" fill="currentColor"/><rect x="3" y="11" width="3" height="1" fill="currentColor"/><rect x="10" y="11" width="3" height="1" fill="currentColor"/><rect x="4" y="12" width="2" height="1" fill="currentColor"/><rect x="10" y="12" width="2" height="1" fill="currentColor"/><rect x="4" y="13" width="8" height="1" fill="currentColor"/><rect x="5" y="14" width="6" height="1" fill="currentColor"/>"#);
 icon!(TODAY, r#"<path d="M2.5 8L8 2.5L13.5 8" fill="none" stroke="currentColor" stroke-linecap="square"/><path d="M4.5 7V13.5H11.5V7" fill="none" stroke="currentColor" stroke-linecap="square"/><path d="M7 13.5V10.5H9V13.5" fill="none" stroke="currentColor"/>"#);
 icon!(ASK, r#"<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor"/><path d="M10.5 10.5L14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>"#);

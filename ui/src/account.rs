@@ -41,7 +41,7 @@ pub enum Fail {
     Offline,
     Denied,
     Expired,
-    /// The organisation that owns the repository needs the person to authorise Hestia.
+    /// The organization that owns the repository needs the person to authorize Hestia.
     Sso(String),
     /// A repository with this name already exists (so "create" would clash).
     Exists(String),
@@ -320,7 +320,7 @@ pub fn view(s: &State) -> Option<View> {
         }
         Auth::None { user } => View { problem: None, title: "Make your private repository".into(),
             body: col().w_full().gap(d.pad()).child(signed_in(user))
-                .child(para(&d, "You don't have one yet. Hestia will make a private repository on your GitHub account. Only you can see it. It holds your computer's setup and your organised files, so a new computer can be set up from it."))
+                .child(para(&d, "You don't have one yet. Hestia will make a private repository on your GitHub account. Only you can see it. It holds your computer's setup and your organized files, so a new computer can be set up from it."))
                 ,
             actions: vec![primary(&d, "acct-create", "Create my private repository", |s: &mut State| apply(s, Event::CreateIt))] },
         Auth::Creating { user } => View { problem: None, title: "Creating your repository".into(),
@@ -340,7 +340,7 @@ pub fn view(s: &State) -> Option<View> {
                 Fail::Offline => ("No connection", "You're offline", "Hestia can't reach GitHub. Check your internet connection, then try again. Nothing was changed.".into(), retry("Try again")),
                 Fail::Denied => ("Not approved", "Approval was declined", "GitHub says the approval was declined, so nothing was signed in. You can try again whenever you're ready.".into(), retry("Try again")),
                 Fail::Expired => ("Code expired", "That code ran out", "Codes work for 15 minutes. Get a new one and approve it a little sooner.".into(), retry("Get a new code")),
-                Fail::Sso(org) => ("One more step", "Your organisation needs to approve", format!("{org} asks people to authorise apps before they can use its repositories. Open GitHub, authorise Hestia for {org}, then try again."), retry("Try again")),
+                Fail::Sso(org) => ("One more step", "Your organization needs to approve", format!("{org} asks people to authorize apps before they can use its repositories. Open GitHub, authorize Hestia for {org}, then try again."), retry("Try again")),
                 Fail::Exists(name) => ("Already there", "A repository with that name exists", format!("{name} is already on your account. Hestia can use it instead of making a new one."), primary(&d, "acct-use-existing", "Use the existing one", |s: &mut State| apply(s, Event::UseIt))),
                 Fail::NoKeyring => ("Sign-in is off", "Can't keep a sign-in safe here", "Hestia keeps your GitHub sign-in in this computer's password keeper and will not store it any other way. Start or unlock the keeper, then try again.".into(), retry("Try again")),
                 Fail::Other(msg) => ("Something went wrong", "That didn't work", msg.clone(), retry("Try again")),
