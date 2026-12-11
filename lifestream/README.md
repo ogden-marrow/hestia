@@ -151,6 +151,16 @@ The one policy behind the desktop notification and the tray icon; the app can sh
 
 - `coverage` (#228): `{"missing":3}`: how many places `lifestream coverage` would suggest right now. A count only, never a path; it never changes `state`, `reason` or `notify`.
 
+- `repo` (#229): `{"budget_bytes":1073741824,"bytes":912345678,"largest":[{"bytes":52000000,"path":"machines/x/big.bin"}],"percent":84}`, or `null` when there is no home repository yet or git cannot read it. `bytes` is git's own count (loose objects plus packs), `budget_bytes` is `repo_budget_mb=` from `~/.config/hestia/settings` (a whole number above 0; default 1024), `percent` is rounded down and can exceed 100. `largest` holds at most five of the biggest files anywhere in the history, biggest first, each path once, only plain relative paths (others are dropped) and sizes, never contents; it is empty when the scan took over 4 seconds, and is cached in `<share>/hestia/repo-largest.json` while the size is unchanged. Advice only: from 80% `reason` is "Your private backup is getting big (N% of its space). Hestia leaves large files out; see what is taking space." (a second line when another reason exists) and `state` is untouched. At 90% and over, with notifications on, `notify` is true and `--notify` sends ONE desktop notification (title "Hestia: your private backup is getting big", the sentence as body), recorded in `notified-size.json` and re-armed when the repository falls under 80%. The tray's every-minute check measures the size only and never scans. When GitHub refuses a push for a file's size the watcher's result is `FAILED: push refused: a file is too big for GitHub (its size limit)` (GitHub's own words name the file and are dropped) and `state` is `failing` with "GitHub refused a file because it is too big."
+
+## Size of the private repository (`lifestream repo-size`)
+
+```
+lifestream repo-size [--repo DIR] [--share DIR]
+```
+
+Read-only, offline. Prints one JSON line `{"repo":{...}}` with the same object as `backup-state`'s `repo` (`{"repo":null}` when unknown). `--repo` defaults to `home=` in the settings, else `~/Home`. It never rewrites or deletes anything; see docs/TROUBLESHOOTING.md for the manual recovery from a large file in history.
+
 ## Backup coverage (`lifestream coverage`)
 
 ```

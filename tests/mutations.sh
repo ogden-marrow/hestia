@@ -87,7 +87,7 @@ mutate "adding a game to Steam modifies an existing entry"  lifestream/src/steam
 
 mutate "the repository size warning notifies below 90%"    lifestream/src/reposize.rs 'pub const NOTIFY_PERCENT: u64 = 90;' 'pub const NOTIFY_PERCENT: u64 = 50;' rs the_size_
 mutate "the repository size list shows an unsafe path"     lifestream/src/reposize.rs 'let Some(path) = crate::leftout::shown(path) else { continue };' 'let path = path.to_string();' rs largest_never_lists_unsafe_paths
-mutate "a GitHub size rejection is not told from other failures" packaging/libexec/watch.sh '*"GH001"*|*"file size limit"*' '*"GH001-never"*|*"file-size-limit-never"*' bash tests/watcher-failures.sh
+mutate "a GitHub size rejection is not told from other failures" packaging/libexec/watch.sh 'die "$1 refused: a file is too big for GitHub (its size limit)" ;; esac' 'true ;; esac' bash tests/watcher-failures.sh
 
 echo; echo "killed $killed, survived $survived"
 [ "$survived" = 0 ]

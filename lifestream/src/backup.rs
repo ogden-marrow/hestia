@@ -33,10 +33,14 @@ pub struct State {
     pub last_ok: Option<i64>,
     pub notify: bool,
     pub rehearsal: Rehearsal,
-    /// the home repository's size against its budget (#229); advice only, never changes `state`
+}
+
+/// What the size of the home repository adds (#229), beside the `State`: the measure, and whether the one notification that
+/// it is nearly full is due. Advice only: it never changes the state, and it is told apart from `State::notify` (a problem).
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct Size {
     pub repo: Option<crate::reposize::RepoSize>,
-    /// the repository is at 90% of its budget and that was not yet told (not part of `notify`: a problem and advice are told apart)
-    pub size_due: bool,
+    pub due: bool,
 }
 
 /// The last restore rehearsal (`<share>/hestia/rehearsal.json`, written by `rehearse.sh`). Only the time and the verdict are
@@ -79,7 +83,7 @@ fn rehearsal(dir: &Path, now: i64) -> Rehearsal {
 
 impl State {
     fn quiet(state: &'static str, last_ok: Option<i64>) -> Self {
-        State { state, since: None, reason: None, failing_runs: 0, last_ok, notify: false, rehearsal: Rehearsal::never(), repo: None, size_due: false }
+        State { state, since: None, reason: None, failing_runs: 0, last_ok, notify: false, rehearsal: Rehearsal::never() }
     }
     /// Does this state need a person (and so can it be an "episode")?
     pub fn needs_you(&self) -> bool {
@@ -87,8 +91,7 @@ impl State {
     }
     pub fn to_json(&self) -> String {
         let t = |s: Option<i64>| s.and_then(|s| DateTime::from_timestamp(s, 0)).map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true));
-        json!({"state": self.state, "since": t(self.since), "reason": self.reason, "failing_runs": self.failing_runs, "last_ok": t(self.last_ok), "notify": self.notify || self.size_due,
-              "repo": self.repo.as_ref().map(|r| r.to_json()),
+        json!({"state": self.state, "since": t(self.since), "reason": self.reason, "failing_runs": self.failing_runs, "last_ok": t(self.last_ok), "notify": self.notify,
               "rehearsal": {"at": t(self.rehearsal.at), "result": self.rehearsal.result, "age_days": self.rehearsal.age_days}}).to_string()
     }
 }
@@ -183,11 +186,11 @@ pub fn compute(dir: &Path, now: i64, notifications: bool) -> State {
 
 /// `compute` for a given home repository (`None`: no opinion about it, only the watcher's files count).
 pub fn compute_in(dir: &Path, repo: Option<&Path>, now: i64, notifications: bool) -> State {
-    compute_sized(dir, repo, now, notifications, crate::reposize::budget_bytes())
+    compute_sized(dir, repo, now, notifications, crate::reposize::budget_bytes()).0
 }
 
 /// `compute_in` with the repository's space budget given (bytes).
-pub fn compute_sized(dir: &Path, repo: Option<&Path>, now: i64, notifications: bool, budget: u64) -> State {
+pub fn compute_sized(dir: &Path, repo: Option<&Path>, now: i64, notifications: bool, budget: u64) -> (State, Size) {
     let mut st = policy(dir, now, notifications);
     if !st.needs_you() {
         let local = repo.map_or(Local::NoOpinion, |r| local_view(r, dir, now));
@@ -203,20 +206,20 @@ pub fn compute_sized(dir: &Path, repo: Option<&Path>, now: i64, notifications: b
 
 /// #229: how big the home repository is. From 80% of its budget the reason says so (a second line when there already is one);
 /// from 90% the one notification is due, once, until it falls below 80% again. It never changes `state`: it is advice.
-fn size_advice(mut st: State, repo: Option<&Path>, dir: &Path, budget: u64, notifications: bool) -> State {
+fn size_advice(mut st: State, repo: Option<&Path>, dir: &Path, budget: u64, notifications: bool) -> (State, Size) {
     use crate::reposize::{advice, measure, NOTIFY_PERCENT, WARN_PERCENT};
     // the same gate as the rest of the home repository's judging: nothing to say until Hestia has made it
-    let Some(r) = repo.filter(|r| r.join("tree.toml").is_file()).and_then(|r| measure(r, budget)) else { return st };
+    let Some(r) = repo.filter(|r| r.join("tree.toml").is_file()).and_then(|r| measure(r, budget)) else { return (st, Size::default()) };
+    let mut due = false;
     if r.percent >= WARN_PERCENT {
         let line = advice(r.percent);
         st.reason = Some(match st.reason.take() {
             Some(first) => format!("{first}\n{line}"),
             None => line,
         });
-        st.size_due = r.percent >= NOTIFY_PERCENT && notifications && !size_told(dir);
+        due = r.percent >= NOTIFY_PERCENT && notifications && !size_told(dir);
     }
-    st.repo = Some(r);
-    st
+    (st, Size { repo: Some(r), due })
 }
 
 /// Was the size warning already told? One record, `notified-size.json`; removed when the repository is under 80% again.
@@ -332,7 +335,7 @@ fn overlay(st: State, local: Local, dir: &Path, notifications: bool) -> State {
         Local::Unpushed { since } => ("failing", since, "Your newest changes have not reached your private copy for over a day."),
     };
     let notify = notifications && notified_episode(dir) != Some(since);
-    State { state, since: Some(since), reason: Some(sentence.to_string()), failing_runs: 0, last_ok: st.last_ok, notify, rehearsal: Rehearsal::never(), repo: None, size_due: false }
+    State { state, since: Some(since), reason: Some(sentence.to_string()), failing_runs: 0, last_ok: st.last_ok, notify, rehearsal: Rehearsal::never() }
 }
 
 fn policy(dir: &Path, now: i64, notifications: bool) -> State {
@@ -361,7 +364,7 @@ fn policy(dir: &Path, now: i64, notifications: bool) -> State {
     let age = (now - since).max(0);
     let reason = if state == "failing" { format!("{} It has not worked for {}.", sentence, hours(age)) } else { format!("{} Nothing has finished for {}.", sentence, hours(now - last_ok.unwrap_or(since))) };
     let notify = notifications && age >= NOTIFY_AFTER && notified != Some(since);
-    State { state, since: Some(since), reason: Some(reason), failing_runs: runs_n, last_ok, notify, rehearsal: Rehearsal::never(), repo: None, size_due: false }
+    State { state, since: Some(since), reason: Some(reason), failing_runs: runs_n, last_ok, notify, rehearsal: Rehearsal::never() }
 }
 
 /// `<share>/hestia`: where the watcher keeps its files.
@@ -391,22 +394,22 @@ pub enum Told {
 /// exclusive lock on `notified.lock` makes decide-send-remember one at a time, so the tray and the watcher never both tell
 /// the same episode. `send(urgency, title, body)` is true when the notification went out; only then is the episode recorded.
 pub fn tell_in(dir: &Path, repo: Option<&Path>, now: i64, on: bool, send: &mut dyn FnMut(&str, &str, &str) -> bool) -> Result<(State, Told)> {
-    tell_sized(dir, repo, now, on, crate::reposize::budget_bytes(), send)
+    tell_sized(dir, repo, now, on, crate::reposize::budget_bytes(), send).map(|(st, told, _)| (st, told))
 }
 
 /// `tell_in` with the repository's space budget given (bytes).
-pub fn tell_sized(dir: &Path, repo: Option<&Path>, now: i64, on: bool, budget: u64, send: &mut dyn FnMut(&str, &str, &str) -> bool) -> Result<(State, Told)> {
+pub fn tell_sized(dir: &Path, repo: Option<&Path>, now: i64, on: bool, budget: u64, send: &mut dyn FnMut(&str, &str, &str) -> bool) -> Result<(State, Told, Size)> {
     fs::create_dir_all(dir)?;
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("notified.lock"))?;
     lock.lock()?;
-    let mut st = compute_sized(dir, repo, now, on, budget);
-    let size_line = st.repo.as_ref().map(|r| crate::reposize::advice(r.percent));
+    let (mut st, mut size) = compute_sized(dir, repo, now, on, budget);
+    let size_line = size.repo.as_ref().map(|r| crate::reposize::advice(r.percent));
     let told = if st.state == "ok" {
         if mark(dir, &st)? && on && send("low", RECOVERED_TITLE, RECOVERED_BODY) {
             Told::Recovered
-        } else if let (true, Some(line)) = (st.size_due, size_line.as_deref()) {
+        } else if let (true, Some(line)) = (size.due, size_line.as_deref()) {
             // the repository is nearly full: the one piece of advice that is told while the backup itself is fine
-            if send("normal", TITLE_SIZE, line) { mark_size(dir)?; st.size_due = false; Told::NeedsYou } else { Told::Nothing }
+            if send("normal", TITLE_SIZE, line) { mark_size(dir)?; size.due = false; Told::NeedsYou } else { Told::Nothing }
         } else {
             Told::Nothing
         }
@@ -415,25 +418,25 @@ pub fn tell_sized(dir: &Path, repo: Option<&Path>, now: i64, on: bool, budget: u
         let body = st.reason.as_deref().unwrap_or_default().replace('\n', " ");
         if !body.is_empty() && send("normal", TITLE, &body) {
             mark(dir, &st)?;
-            if st.size_due {
+            if size.due {
                 mark_size(dir)?;
-                st.size_due = false;
+                size.due = false;
             }
             st.notify = false;
             Told::NeedsYou
         } else {
             Told::Nothing
         }
-    } else if let (true, Some(line)) = (st.size_due, size_line.as_deref()) {
+    } else if let (true, Some(line)) = (size.due, size_line.as_deref()) {
         // a problem exists but is not yet due; the size advice alone is
-        if send("normal", TITLE_SIZE, line) { mark_size(dir)?; st.size_due = false; Told::NeedsYou } else { Told::Nothing }
+        if send("normal", TITLE_SIZE, line) { mark_size(dir)?; size.due = false; Told::NeedsYou } else { Told::Nothing }
     } else {
         Told::Nothing
     };
-    if st.repo.as_ref().is_some_and(|r| r.percent < crate::reposize::WARN_PERCENT) {
+    if size.repo.as_ref().is_some_and(|r| r.percent < crate::reposize::WARN_PERCENT) {
         let _ = fs::remove_file(dir.join("notified-size.json"));
     }
-    Ok((st, told))
+    Ok((st, told, size))
 }
 
 /// One desktop notification through `notify-send`; false when it could not be sent (no notify-send, no session).
@@ -490,24 +493,30 @@ pub fn cmd(share: Option<PathBuf>, notify: bool) -> Result<()> {
     let dir = dir_of(share)?;
     let on = notifications_on();
     let now = Utc::now().timestamp();
-    let st = if notify { tell_in(&dir, repo_dir().as_deref(), now, on, &mut desktop)?.0 } else { compute(&dir, now, on) };
+    let budget = crate::reposize::budget_bytes();
+    let (st, size) = if notify {
+        let (st, _, size) = tell_sized(&dir, repo_dir().as_deref(), now, on, budget, &mut desktop)?;
+        (st, size)
+    } else {
+        compute_sized(&dir, repo_dir().as_deref(), now, on, budget)
+    };
     // the largest files are only listed here, for the person looking (cached; the tray's every-minute check never scans)
-    let full = st.repo.as_ref().and_then(|_| repo_dir()).and_then(|r| crate::reposize::measure_full(&r, crate::reposize::budget_bytes(), &dir));
-    println!("{}", report(&st, &dir, crate::coverage::missing_count(), full));
+    let full = size.repo.as_ref().and_then(|_| repo_dir()).and_then(|r| crate::reposize::measure_full(&r, budget, &dir));
+    println!("{}", report(&st, &dir, crate::coverage::missing_count(), full, size.due));
     Ok(())
 }
 
 /// The line `backup-state` prints: the state plus `left_out` (`{"count":N,"by_why":{...}}`, from the left-out lists in `dir`:
 /// counts only, never a path). It never changes the state or `notify`: something left out is not a failing backup.
-pub fn report(st: &State, dir: &Path, coverage_missing: usize, repo: Option<crate::reposize::RepoSize>) -> String {
+pub fn report(st: &State, dir: &Path, coverage_missing: usize, repo: Option<crate::reposize::RepoSize>, size_due: bool) -> String {
     let mut v: Value = serde_json::from_str(&st.to_json()).unwrap_or_else(|_| json!({}));
     v["left_out"] = crate::leftout::summary_json(dir);
     // #228: how many places that matter are not captured (`lifestream coverage`); a count, never a path, never the state
     v["coverage"] = json!({"missing": coverage_missing});
     // #229: `repo` (size, budget, percent, the largest files); advice only, it never changes the state
-    if let Some(r) = repo {
-        v["repo"] = r.to_json();
-    }
+    v["repo"] = repo.map_or(Value::Null, |r| r.to_json());
+    // the nearly-full notification is due (from 90%, once per episode): `notify` says "a notification is due", either kind
+    v["notify"] = json!(st.notify || size_due);
     v.to_string()
 }
 
@@ -595,18 +604,18 @@ mod tests {
     #[test]
     fn left_out_is_counted_by_reason_without_paths_and_never_changes_the_state() {
         let d = dir_with(&[(NOW - H, "ok: 1 commit(s), pushed")]);
-        let r = report(&compute(&d, NOW, true), &d, 4, None);
+        let r = report(&compute(&d, NOW, true), &d, 4, None, false);
         assert!(r.contains(r#""left_out":{"by_why":{"link_outside_home":0,"#) && r.contains(r#""count":0}"#), "{r}");
         fs::write(d.join("skipped.jsonl"), concat!(r#"{"why":"too_large","path":".config/secretive-name","since":1,"bytes":9,"limit":1}"#, "\n", "garbage\n", r#"{"why":"private_by_rule","path":".ssh/config","since":1}"#, "\n")).unwrap();
         fs::write(d.join("withheld.jsonl"), r#"{"why":"withheld_secret_lines","path":".bashrc","since":1,"count":2}"#).unwrap();
         let s = compute(&d, NOW, true);
-        let r = report(&s, &d, 0, None);
+        let r = report(&s, &d, 0, None, false);
         let v: Value = serde_json::from_str(&r).unwrap();
         assert_eq!((v["state"].as_str(), v["notify"].as_bool()), (Some("ok"), Some(false)), "left out is not a failing backup");
         assert_eq!(v["left_out"]["count"], 3);
         assert_eq!((v["left_out"]["by_why"]["too_large"].as_u64(), v["left_out"]["by_why"]["private_by_rule"].as_u64(), v["left_out"]["by_why"]["withheld_secret_lines"].as_u64()), (Some(1), Some(1), Some(1)));
         assert_eq!(v["coverage"]["missing"], 0, "the count rides along");
-        assert!(report(&s, &d, 4, None).contains(r#""coverage":{"missing":4}"#));
+        assert!(report(&s, &d, 4, None, false).contains(r#""coverage":{"missing":4}"#));
         assert!(!r.contains("secretive") && !r.contains(".ssh") && !r.contains("bashrc"), "counts only, never a path: {r}");
     }
 
@@ -1040,22 +1049,22 @@ mod tests {
     fn the_size_thresholds_are_advice_only() {
         let (d, r, bytes) = sized_home("t");
         for (pct, advice, due) in [(79, false, false), (80, true, false), (89, true, false), (90, true, true), (100, true, true), (250, true, true)] {
-            let s = compute_sized(&d, Some(&r), now_real(), true, budget_for(bytes, pct));
-            assert_eq!(s.repo.as_ref().unwrap().percent, pct);
+            let (s, z) = compute_sized(&d, Some(&r), now_real(), true, budget_for(bytes, pct));
+            assert_eq!(z.repo.as_ref().unwrap().percent, pct);
             assert_eq!(s.reason.is_some(), advice, "{pct}%");
-            assert_eq!((s.size_due, s.state), (due, "ok"), "{pct}%: advice never changes the state");
+            assert_eq!((z.due, s.state), (due, "ok"), "{pct}%: advice never changes the state");
             assert!(!s.notify, "{pct}%: `notify` is for problems");
             if advice {
                 assert_eq!(s.reason.as_deref(), Some(format!("Your private backup is getting big ({pct}% of its space). Hestia leaves large files out; see what is taking space.").as_str()));
             }
-            let j: Value = serde_json::from_str(&s.to_json()).unwrap();
+            let j: Value = serde_json::from_str(&report(&s, &d, 0, z.repo.clone(), z.due)).unwrap();
             assert_eq!(j["notify"], due, "{pct}%: the printed notify says a notification is due");
             assert_eq!(j["repo"]["percent"], pct);
             assert_eq!(j["repo"]["bytes"], bytes);
         }
         // notifications off: the advice stays, nothing is due
-        let s = compute_sized(&d, Some(&r), now_real(), false, budget_for(bytes, 95));
-        assert_eq!((s.reason.is_some(), s.size_due), (true, false));
+        let (s, z) = compute_sized(&d, Some(&r), now_real(), false, budget_for(bytes, 95));
+        assert_eq!((s.reason.is_some(), z.due), (true, false));
     }
 
     #[test]
@@ -1074,8 +1083,8 @@ mod tests {
         assert!(calls.borrow().is_empty(), "nothing below 90%");
         tell(95, false);
         assert!(calls.borrow().is_empty(), "notifications are off");
-        let (st, told) = tell(95, true);
-        assert_eq!((told, st.size_due, st.state), (Told::NeedsYou, false, "ok"));
+        let (st, told, z) = tell(95, true);
+        assert_eq!((told, z.due, st.state), (Told::NeedsYou, false, "ok"));
         assert_eq!(calls.borrow().len(), 1);
         assert_eq!(calls.borrow()[0].0, "normal");
         assert_eq!(calls.borrow()[0].1, TITLE_SIZE);
@@ -1099,12 +1108,12 @@ mod tests {
             sent.borrow_mut().push(b.to_string());
             true
         };
-        let (st, told) = tell_sized(&d, Some(&r), now, true, budget_for(bytes, 93), &mut send).unwrap();
+        let (st, told, _) = tell_sized(&d, Some(&r), now, true, budget_for(bytes, 93), &mut send).unwrap();
         assert_eq!((st.state, told), ("failing", Told::NeedsYou));
         assert_eq!(sent.borrow().len(), 1, "one notification carries both lines");
         assert!(sent.borrow()[0].contains("Your backup keeps failing") && sent.borrow()[0].contains("getting big (93%"), "{sent:?}");
         assert!(d.join("notified-size.json").is_file(), "the size episode was told with it");
-        let (_, told) = tell_sized(&d, Some(&r), now, true, budget_for(bytes, 93), &mut send).unwrap();
+        let (_, told, _) = tell_sized(&d, Some(&r), now, true, budget_for(bytes, 93), &mut send).unwrap();
         assert_eq!(told, Told::Nothing);
     }
 
@@ -1130,7 +1139,7 @@ mod tests {
         let now = now_real();
         let run = "FAILED: push refused: a file is too big for GitHub (its size limit): big/secret-name.bin";
         fs::write(d.join("watch-history.jsonl"), format!("{}\n", json!({"at": now - 8 * H, "result": run, "commits": 0}))).unwrap();
-        let s = compute_sized(&d, Some(&r), now, true, budget_for(bytes, 10));
+        let (s, _) = compute_sized(&d, Some(&r), now, true, budget_for(bytes, 10));
         assert_eq!(s.state, "failing");
         assert!(s.notify);
         let reason = s.reason.unwrap();
@@ -1147,18 +1156,18 @@ mod tests {
         fs::create_dir_all(r.join(".git/objects")).unwrap();
         fs::write(r.join("tree.toml"), "").unwrap();
         fs::write(r.join(".git/HEAD"), "\u{0}garbage").unwrap();
-        let s = compute_sized(&d, Some(&r), now_real(), true, 1 << 20);
-        assert_eq!((s.state, s.repo.is_none(), s.size_due), ("unknown", true, false));
-        let j: Value = serde_json::from_str(&report(&s, &d, 0, None)).unwrap();
+        let (s, z) = compute_sized(&d, Some(&r), now_real(), true, 1 << 20);
+        assert_eq!((s.state, z.repo.is_none(), z.due), ("unknown", true, false));
+        let j: Value = serde_json::from_str(&report(&s, &d, 0, None, false)).unwrap();
         assert!(j["repo"].is_null());
     }
 
     #[test]
     fn the_report_carries_the_largest_files_without_changing_the_state() {
         let (d, r, bytes) = sized_home("l");
-        let s = compute_sized(&d, Some(&r), now_real(), true, budget_for(bytes, 50));
+        let (s, _) = compute_sized(&d, Some(&r), now_real(), true, budget_for(bytes, 50));
         let full = crate::reposize::measure_full(&r, budget_for(bytes, 50), &d);
-        let j: Value = serde_json::from_str(&report(&s, &d, 0, full)).unwrap();
+        let j: Value = serde_json::from_str(&report(&s, &d, 0, full, false)).unwrap();
         assert_eq!(j["state"], "ok");
         assert_eq!(j["repo"]["largest"][0]["path"], "big.bin");
         assert_eq!(j["repo"]["largest"][0]["bytes"], 400_000);
