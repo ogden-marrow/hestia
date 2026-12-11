@@ -23,7 +23,7 @@ the stream, a detail pane, a word filter, ask-by-meaning, and **teach** (type `k
 `document/manual help`; stored as a *human* decision that rules and models never overwrite).
 It edits only stream records, never your files.
 
-Meaning search (phase 1b, needs the local model from Ollama):
+Meaning search (phase 1b, needs Hestia's own on-device model runtime, see below):
 
 ```bash
 lifestream embed                       # embed names/tags of ~1.7k records (17 s, incremental)
@@ -34,6 +34,20 @@ lifestream ask dark souls save games   # ranked by meaning, not by words
   model on this machine: any non-loopback host is refused. Derived files (thumbnails)
   are skipped unless `--all`. Vectors live next to the stream
   (`~/.local/share/lifestream/emb-*.f32`), not in git.
+
+- **Hestia's own models** (#295). The engine talks to a private runtime on `http://127.0.0.1:11436`
+  (the `hestia-models.socket` user unit starts it when needed and it stops when idle), with models in
+  `~/.local/share/hestia/models`; it never uses, stops or changes the system Ollama (port 11434). Settings in
+  `~/.config/hestia/settings` override: `model_host=` (still loopback only), `model=` (the chat models, one or two names
+  separated by commas) and `embed_model=`. A model is not loaded while the graphics card is busy (under 3 GB of free
+  video memory or over 50% utilisation; read from `nvidia-smi` or AMD sysfs): the job says "Waiting for the graphics card" and
+  exits 75 to be tried again later. `lifestream suggest` keeps what it finished and stops quietly.
+  - `lifestream models status [--out STREAM]` prints one JSON line:
+    `{"host","private","up","starts_when_needed","runtime_missing":null|"sentence","waiting":null|"sentence"}`.
+  - `lifestream models pull NAME` downloads into that runtime only, one JSON line per step
+    (`{"event":"progress","model","status","completed","total"}`, then `{"event":"done"}` or `{"event":"error","message"}`).
+    It refuses names not in `packaging/models-allowlist.txt` (or chosen in the settings) and the system Ollama's port.
+  - `system::gather` (the System screen) gains `models_on_demand`, `models_missing` and `waiting_for_gpu`; nothing was removed.
 
 - **Views** are saved queries (`views/*.toml`): the paper's *substreams*. `views render`
   builds them as folders of **symlinks** under `~/.local/share/lifestream/views`
@@ -213,7 +227,7 @@ Copies the home repository's HEAD into a private scratch folder, runs `bootstrap
 lifestream steam add-shortcut --name NAME --exe /full/path [--start-dir DIR] [--launch-options STR] [--steam-dir DIR] [--out STREAM]
 ```
 
-Writes Steam's `userdata/<id>/config/shortcuts.vdf` (the one place Hestia writes another app's data; see THREAT_MODEL T32). Prints **one JSON line** and exits 0, or exits 1 on a failure:
+Writes Steam's `userdata/<id>/config/shortcuts.vdf` (the one place Hestia writes another app's data; see THREAT_MODEL T33). Prints **one JSON line** and exits 0, or exits 1 on a failure:
 
 - `{"event":"added","name","appid","game_id","batch"}`: `appid` is Steam's id (CRC-32 of the quoted exe plus the name, top bit set), `game_id` (a string) is what `steam://rungameid/ID` takes, `batch` is the undo id.
 - `{"event":"failed","kind":"refused","message":"..."}`: a plain sentence for the person: `Close Steam first, then add the game`; `X is already in Steam`; Steam not found, more than one Steam or account; Steam's file not understood; the program missing, not a regular file, not runnable, or reached through a link out of the home folder. Nothing was written. `kind` `other` is an unexpected I/O error (nothing changed, or the change was put back).

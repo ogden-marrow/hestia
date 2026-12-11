@@ -1,0 +1,26 @@
+[Unit]
+Description=Hestia's own on-device model runtime (private; never touches the system Ollama)
+# started on demand by hestia-models-proxy.service (socket activation) and stopped again when nobody has used it for a while
+StopWhenUnneeded=yes
+
+[Service]
+Type=simple
+# Its own port, its own model folder, one model at a time, and it lets go of the model (and the graphics card) after 2 idle minutes.
+# 127.0.0.1:11437 is the private back door the proxy forwards to; the front door that Hestia uses is 127.0.0.1:11436.
+Environment=OLLAMA_HOST=127.0.0.1:11437
+Environment=OLLAMA_MODELS=%h/.local/share/hestia/models
+Environment=OLLAMA_KEEP_ALIVE=2m
+Environment=OLLAMA_MAX_LOADED_MODELS=1
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=20
+Restart=on-failure
+RestartSec=10
+# 78: Ollama is not installed. Restarting would change nothing, so it stays stopped and the sentence below is what the app shows.
+RestartPreventExitStatus=78
+ExecStartPre=/bin/mkdir -p %h/.local/share/hestia/models
+ExecStart=/bin/sh -c "o=$$(command -v ollama) || { echo \"Hestia's on-device models need Ollama installed; slice 2 will bundle it.\" >&2; exit 78; }; exec \"$$o\" serve"
+# the proxy starts after this finishes: wait until the runtime answers, so the first request is never refused
+ExecStartPost=/usr/bin/env bash -c 'for i in $$(seq 1 150); do (exec 3<>/dev/tcp/127.0.0.1/11437) 2>/dev/null && exit 0; sleep 0.2; done; exit 1'

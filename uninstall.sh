@@ -2,16 +2,19 @@
 # Removes what install.sh put on this computer: programs, desktop entry, icons, the GNOME Shell extension,
 # the systemd user units and their overrides, and the home-repository setting.
 # It does NOT touch your home repository, your settings or your data, unless you pass --purge, which also
-# deletes ~/.config/hestia and ~/.local/share/{hestia,lifestream} (including what you taught Hestia).
+# deletes ~/.config/hestia and ~/.local/share/{hestia,lifestream} (including what you taught Hestia and the models Hestia downloaded
+# into its own folder, ~/.local/share/hestia/models; downloaded models are otherwise kept, they are large).
 set -uo pipefail
 purge=0; [ "${1:-}" = "--purge" ] && purge=1
 prefix="${PREFIX:-$HOME/.local}"
 share="${XDG_DATA_HOME:-$HOME/.local/share}"
 unit="$HOME/.config/systemd/user"
 
+systemctl --user disable --now hestia-models.socket 2>/dev/null
+systemctl --user stop hestia-models-proxy.service hestia-models.service 2>/dev/null   # Hestia's own model runtime only, never the system Ollama
 systemctl --user disable --now hestia-tray.service lifestream-nightly.timer lifestream-morning.timer hestia-watch.timer hestia-rehearse.timer 2>/dev/null
 systemctl --user stop lifestream-nightly.service lifestream-morning.service hestia-watch.service hestia-rehearse.service 2>/dev/null
-for u in hestia-tray.service hestia-watch.service hestia-watch.timer lifestream-nightly.service lifestream-nightly.timer lifestream-morning.service lifestream-morning.timer hestia-rehearse.service hestia-rehearse.timer; do
+for u in hestia-models.socket hestia-models-proxy.service hestia-models.service hestia-tray.service hestia-watch.service hestia-watch.timer lifestream-nightly.service lifestream-nightly.timer lifestream-morning.service lifestream-morning.timer hestia-rehearse.service hestia-rehearse.timer; do
   rm -rf "${unit:?}/$u" "${unit:?}/$u.d"
 done
 systemctl --user daemon-reload

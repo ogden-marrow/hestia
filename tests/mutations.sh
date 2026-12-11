@@ -75,6 +75,9 @@ mutate "the rehearsal accepts restored content that differs from the repository"
 mutate "an update runs while a backup holds its lock"     lifestream/src/update.rs 'Err(TryLockError::WouldBlock) => return Err(busy),' 'Err(TryLockError::WouldBlock) => continue,' bash tests/update.sh
 mutate "an update switches to a build that does not start" lifestream/src/update.rs 'if install_sh(out, &src, &prefix, &["--smoke", &d], None).is_none() {' 'if false {' bash tests/update.sh
 mutate "updates keep every old build"                      lifestream/src/update.rs 'if !kept.contains(' 'if false && !kept.contains(' bash tests/update.sh
+mutate "the models default back to the system Ollama's port" lifestream/src/models.rs 'pub const DEFAULT_HOST: &str = "http://127.0.0.1:11436";' 'pub const DEFAULT_HOST: &str = "http://127.0.0.1:11434";' rs defaults_are_hestias_own_runtime
+mutate "a busy graphics card no longer defers a model load" lifestream/src/models.rs 'if let Gpu::Busy(why) = gpu_check(drm) {' 'if let Gpu::Busy(why) = Gpu::Unknown {' cargo test -p lifestream --test models a_busy_graphics_card
+mutate "models pull accepts any model name"                lifestream/src/models.rs 'listed || name == embed_model_from(settings)' 'true || name == embed_model_from(settings)' cargo test -p lifestream --test models pull_goes_only
 
 mutate "adding a game to Steam goes ahead while Steam runs" lifestream/src/steam.rs '    if running() {
         return refuse(CLOSE_STEAM);' '    if false && running() {

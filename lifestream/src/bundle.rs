@@ -18,7 +18,8 @@ pub const KINDS: &[&str] = &[
     "document/text", "document/pdf", "code", "data/config", "data/database", "log", "archive", "software/installer",
     "software/library", "software/app-bundle", "game/save-backup", "game/disc-dump", "project/git",
 ];
-pub const MODELS: [&str; 2] = ["qwen3:4b-instruct-2507-q4_K_M", "qwen3.5:4b"];
+/// Two models vote; `model=` in the settings can name others (comma separated), see `models::chat_models`.
+pub const MODELS: [&str; 2] = crate::models::DEFAULT_CHAT_MODELS;
 const ROOT_DEPTH: usize = 4;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -179,7 +180,7 @@ pub fn suggest(host: &str, model: &str, b: &Bundle, tax: &Taxonomy) -> Result<Su
         "required": ["kind", "what"]
     });
     let body = serde_json::json!({
-        "model": model, "stream": false, "format": schema, "keep_alive": "10m", "think": false,
+        "model": model, "stream": false, "format": schema, "think": false,
         "options": { "temperature": 0, "num_ctx": 4096, "num_predict": 400 },
         "messages": [ {"role": "system", "content": system(tax)}, {"role": "user", "content": b.prompt()} ]
     });
@@ -187,7 +188,7 @@ pub fn suggest(host: &str, model: &str, b: &Bundle, tax: &Taxonomy) -> Result<Su
     let resp: serde_json::Value = agent
         .post(&format!("{}/api/chat", host.trim_end_matches('/')))
         .send_json(body)
-        .with_context(|| format!("asking {model} (is the ollama service running?)"))?
+        .with_context(|| format!("asking {model} (is Hestia's model runtime reachable, and is it downloaded? `lifestream models pull`)"))?
         .into_json()?;
     let raw = resp["message"]["content"].as_str().unwrap_or("");
     let v: serde_json::Value = serde_json::from_str(raw).with_context(|| format!("{model} returned unusable JSON"))?;
@@ -222,7 +223,12 @@ pub fn run(recs: &[Record], stream: &Path, dir: &Path, host: &str, tax: &Taxonom
     }
     for (i, b) in todo.iter().enumerate() {
         let mut suggestions = Vec::new();
-        for m in MODELS {
+        for m in &crate::models::chat_models() {
+            if let Err(e) = crate::models::gate(host, dir, Path::new("/sys/class/drm")) {
+                // the graphics card is busy: keep what is done (saved folder by folder), say so, and try again on the next run
+                if crate::models::is_deferred(&e) { eprintln!("{e}"); return Ok(()); }
+                return Err(e);
+            }
             match suggest(host, m, b, tax) {
                 Ok(s) => suggestions.push(s),
                 Err(e) => eprintln!("  {}: {e:#}", b.root),
