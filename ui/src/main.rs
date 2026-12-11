@@ -108,6 +108,10 @@ struct State {
     tree_multi: Option<Vec<PathBuf>>,
     tree_moving_many: Option<Vec<PathBuf>>,
     app_q: TextEdit,
+    /// "Add a game…": open, the name and the program to add to Steam
+    add_open: bool,
+    add_name: TextEdit,
+    add_exe: TextEdit,
     app_show: usize,
     app_sort: usize,
     teach: TextEdit,
@@ -265,7 +269,7 @@ impl State {
         let suggestions = bundle::load_cache(&dir);
         let mut s = State {
             design: Design::default(), recs, total: 0, auth: None, auth_inbox: Default::default(), auth_pid: Default::default(), flow_return: None, account_user: None, dom_sel: 0, dom_edit: Default::default(), d_name: TextEdit::new(""), d_desc: TextEdit::new(""), d_kinds: TextEdit::new(""), d_folder: TextEdit::new(""), d_new: TextEdit::new(""), domains: lifestream::domains::load(Some(&home_repo().join("domains"))).unwrap_or_else(|_| lifestream::domains::defaults()), stream,
-            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
+            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
             pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
             tree: lifestream::tree::Tree::default(), tree_path: PathBuf::new(), tsel: 0, tplan: None, confirm_move: false, last_filed: 0, undo_lines: vec![], undo_inbox: Default::default(),
             f_path: TextEdit::new(""), f_kind: TextEdit::new(""), f_tag: TextEdit::new(""), f_name: TextEdit::new(""), f_year: false, f_new: TextEdit::new(""), r_kind: TextEdit::new(""), f_inbox: TextEdit::new(""), f_root: TextEdit::new(""), f_cap: TextEdit::new(""), mach: vec![], mcat: 0, mit: 0,
@@ -430,6 +434,20 @@ impl State {
         self.tree = lifestream::tree::Tree::load(&self.tree_path).unwrap_or_default();
         self.reload_domains();
         self.msg = "your home repository is ready".into();
+    }
+    /// Add a program to Steam as a non-Steam game (`lifestream steam add-shortcut`); Steam is never closed for it.
+    fn add_game(&mut self) {
+        let (name, exe) = (self.add_name.text.trim().to_string(), self.add_exe.text.trim().to_string());
+        if name.is_empty() || exe.is_empty() {
+            self.msg = "Couldn't add the game: give it a name and choose its program".into();
+            return;
+        }
+        self.msg = format!("adding {name} to Steam…");
+        self.jobs.start("steam-add", Some(|s: &mut State| { s.add_open = false; s.add_name.clear(); s.add_exe.clear(); }), move || {
+            let o = std::process::Command::new(engine::bin()).args(["steam", "add-shortcut", "--name", &name, "--exe", &exe]).stdin(std::process::Stdio::null()).output()
+                .map_err(|e| format!("Couldn't add the game: {e}"))?;
+            apps::parse_added(&String::from_utf8_lossy(&o.stdout))
+        });
     }
     fn turn_on_search(&mut self) {
         self.msg = "turning on Hestia Search…".into();
