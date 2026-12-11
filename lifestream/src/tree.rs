@@ -452,6 +452,12 @@ pub fn undo_last(stream: &Path, home: &Path) -> Result<UndoReport> {
 /// Like `undo_last`, for the batch with this id (the `batch` the feed shows); `None` is the last one. An id the journal
 /// does not hold undoes nothing. The id is only compared with what the journal says, never used as a path.
 pub fn undo_batch(stream: &Path, home: &Path, which: Option<&str>) -> Result<UndoReport> {
+    // a game added to Steam is undone from the same place (`file --undo --batch ID`), by its own journal
+    if let Some(w) = which {
+        if let Some(r) = crate::steam::undo(stream, w, &crate::steam::steam_running, chrono::Utc::now())? {
+            return Ok(r);
+        }
+    }
     let text = fs::read_to_string(journal_path(stream)).unwrap_or_default();
     let lines: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let Some(batch) = (match which {

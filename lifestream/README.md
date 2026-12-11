@@ -221,6 +221,21 @@ Copies the home repository's HEAD into a private scratch folder, runs `bootstrap
 
 `at` is epoch seconds (like `watch.json`); `problems` are fixed plain sentences (at most 20; no paths, contents or secrets); `repo_commit` is the short commit rehearsed, or `null`. With no home repository yet it exits 0 and writes nothing.
 
+## Adding a game to Steam (`lifestream steam add-shortcut`)
+
+```
+lifestream steam add-shortcut --name NAME --exe /full/path [--start-dir DIR] [--launch-options STR] [--steam-dir DIR] [--out STREAM]
+```
+
+Writes Steam's `userdata/<id>/config/shortcuts.vdf` (the one place Hestia writes another app's data; see THREAT_MODEL T33). Prints **one JSON line** and exits 0, or exits 1 on a failure:
+
+- `{"event":"added","name","appid","game_id","batch"}`: `appid` is Steam's id (CRC-32 of the quoted exe plus the name, top bit set), `game_id` (a string) is what `steam://rungameid/ID` takes, `batch` is the undo id.
+- `{"event":"failed","kind":"refused","message":"..."}`: a plain sentence for the person: `Close Steam first, then add the game`; `X is already in Steam`; Steam not found, more than one Steam or account; Steam's file not understood; the program missing, not a regular file, not runnable, or reached through a link out of the home folder. Nothing was written. `kind` `other` is an unexpected I/O error (nothing changed, or the change was put back).
+
+Rules: add-only; refused while Steam runs; a copy of the old file goes to `config/hestia-backups/` (newest 5 kept) before an atomic write. `--exe` and `--start-dir` must be absolute; `--name` at most 200 characters of plain text. Without `--steam-dir` the usual folders (`~/.local/share/Steam`, `~/.steam/steam`, the snap and Flatpak ones) are searched. The journal is `<stream>/steam-shortcuts.jsonl`.
+
+Undo is the one existing path: `lifestream file --undo --batch BATCH`. For a Steam batch it restores the saved copy only if the file is byte-identical to what Hestia wrote, and never while Steam runs; otherwise `restored` is 0 and `skipped` holds a plain sentence (path `Steam`). The feed shows the add as `kind: "steam_added"`, summary `Added NAME to Steam`, `undoable` true until undone, `batch` as above, no paths; the undo as `kind: "undone"`, `Took NAME back out of Steam`.
+
 ## The feed: what happened and who decided (`lifestream feed`)
 
 ```
