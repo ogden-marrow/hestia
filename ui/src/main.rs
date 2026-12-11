@@ -460,7 +460,8 @@ fn style(d: &Design, base: TextStyle) -> TextStyle {
 }
 
 
-fn view(s: &State, _: &mut Cx<State>) -> El {
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.web_focus(); // every pressable control is a Tab stop and Return presses it
     let d = s.design;
     let t = d.theme();
     let acc = d.accent_color();
@@ -988,6 +989,29 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("cov-add-0").is_some(), "a safe place has its Add");
         assert!(rt.find("cov-add-1").is_none(), "one with something refused inside does not");
+    }
+
+    /// Keyboard and screen reader: buttons are Tab stops, Return presses them, and they have names.
+    #[test]
+    fn buttons_are_reachable_by_keyboard_and_named() {
+        use rune::{KeyEvent, Mods};
+        let recs = vec![rec("a", "~/Downloads/App/x/1.dat")];
+        let mut rt = Runtime::new(State::with(recs, None), view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        rt.state.pane = Pane::Questions;
+        rt.frame(0.0);
+        let skip = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("skip-"))).expect("Skip is there");
+        assert!(skip.focusable, "Skip is a Tab stop");
+        assert!(skip.label.as_deref().is_some_and(|l| l.starts_with("Skip")), "and has a name: {:?}", skip.label);
+        let mut hit = false;
+        for _ in 0..40 {
+            rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+            rt.frame(0.1);
+            if rt.elements().iter().any(|e| e.focused && e.key.as_deref().is_some_and(|k| k.starts_with("skip-"))) { hit = true; break; }
+        }
+        assert!(hit, "Tab reaches Skip");
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        rt.frame(0.1);
+        assert_eq!(rt.state.skipped.len(), 1, "Return pressed it");
     }
 
     #[test]
