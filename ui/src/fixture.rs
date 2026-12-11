@@ -131,6 +131,10 @@ pub fn apply(s: &mut State, pending_folders: bool) {
         left(".ssh", "private_by_rule", "Your rules say this place is private.", false),
         left(".config/tool/settings.toml", "withheld_secret_lines", "2 lines looked like a password and were left out; the rest is backed up.", false),
     ];
+    s.uncovered = vec![
+        lifestream::coverage::Item { path: ".config/kitty".into(), why: "Your terminal's settings".into(), kind: lifestream::coverage::Kind::AppConfig, safe: true, covered: false },
+        lifestream::coverage::Item { path: ".local/share/notes".into(), why: "Notes an app keeps; look inside before adding".into(), kind: lifestream::coverage::Kind::AppConfig, safe: false, covered: false },
+    ];
     s.refresh_derived();
 }
 
