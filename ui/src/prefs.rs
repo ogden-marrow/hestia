@@ -26,6 +26,30 @@ pub(crate) fn segmented<F: Fn(&mut State, usize) + Clone + 'static>(d: &Design, 
     r
 }
 
+/// Every key that does something, in one place.
+pub const SHORTCUTS: [(&str, &str); 8] = [
+    ("Alt+Space", "Open the launcher from anywhere"),
+    ("Ctrl+F", "Search"),
+    ("Ctrl+,", "Settings"),
+    ("Tab / Shift+Tab", "Move between buttons and fields"),
+    ("Return", "Press the focused button"),
+    ("Esc", "Clear a search, close the launcher, or cancel a confirmation"),
+    ("1 2 3", "On Questions: file the folder as the first, second or third guess"),
+    ("S", "On Questions: skip for now"),
+];
+
+fn shortcuts(d: &Design) -> El {
+    let t = d.theme();
+    let mut list = col().w_full().gap(d.gap() * 0.5);
+    for (k, what) in SHORTCUTS {
+        list = list.child(row().w_full().gap(d.pad()).child(text(k.to_string()).font(style(d, type_::LABEL)).color(t.text).w(d.size(130.0)))
+            .child(text(what.to_string()).font(style(d, type_::LABEL)).color(t.text_secondary).grow(1.0).shrink().min_w(0.0).wrap_anywhere()));
+    }
+    col().w_full().gap(d.gap()).py(d.gap())
+        .child(text("Keyboard shortcuts".to_string()).font(style(d, type_::BODY)).color(t.text))
+        .child(list)
+}
+
 pub(crate) fn setting(d: &Design, title: &str, desc: &str, control: El) -> El {
     let t = d.theme();
     row().w_full().gap(d.pad()).center_y().py(d.gap() * 1.5)
@@ -235,6 +259,7 @@ pub fn panels(s: &State) -> Vec<El> {
                 .child(setting(&d, "Settings file", "~/.config/hestia/settings. Schedules are applied as small overrides in ~/.config/systemd/user, so removing them restores the defaults.", text("").font(style(&d, type_::LABEL))))
                 .child(setting(&d, "Welcome tour", "The short introduction shown the first time Hestia opens.",
                     crate::questions::button(&d, "tour", "Show it again".into(), false, |s: &mut State| crate::welcome::open(s))))
+                .child(shortcuts(&d))
                 .child(setting(&d, "Models", "Two small local models suggest labels for folders. Nothing leaves this computer.", text("local").font(style(&d, type_::LABEL)).color(t.text_secondary)));
         }
     }
