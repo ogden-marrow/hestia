@@ -202,6 +202,18 @@ impl State {
         self.jobs.start("capture", Some(|s: &mut State| s.reload_machine()),
             move || super::jobs::run(Command::new("bash").arg(&script).arg(&repo).env("HESTIA_NOW", "1"), "the capture").map(|_| "captured. Saves shows what changed".to_string()));
     }
+    /// Add a suggested place through the same add-path flow as typing it.
+    fn add_covered(&mut self, rel: &str) {
+        let d = dir(&self.repo_dir);
+        match add_path(&d, rel) {
+            Ok(()) => {
+                self.uncovered.retain(|i| i.path != rel);
+                self.msg = format!("~/{rel} added. Back up now to copy it.");
+                self.reload_machine();
+            }
+            Err(e) => self.msg = format!("Couldn't add ~/{rel}: {e}"),
+        }
+    }
     fn add_capture(&mut self) {
         let d = dir(&self.repo_dir);
         match normalize(&self.f_cap.text, &super::files::home()) {
@@ -250,9 +262,9 @@ pub fn panels(s: &State) -> Vec<El> {
             .fill(if on_out { d.select() } else { rune::Color::TRANSPARENT })
             .on_press(move |s: &mut State| { s.mcat = out_idx; s.mit = 0 })
             .child(text("Left out".to_string()).font(style(&d, type_::LABEL)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
-            .child(text(if s.left_out.is_empty() { "None".to_string() } else { s.left_out.len().to_string() }).font(style(&d, type_::LABEL)).color(t.text_secondary)),
+            .child(text(if s.left_out.len() + s.uncovered.len() == 0 { "None".to_string() } else { (s.left_out.len() + s.uncovered.len()).to_string() }).font(style(&d, type_::LABEL)).color(t.text_secondary)),
     );
-    let left = col().w(240.0).padding(d.gap()).gap(d.gap()).side(&d)
+    let left = col().w(d.size(240.0)).padding(d.gap()).gap(d.gap()).side(&d)
         // no title here: the tab above already says Backup
         .child(cats);
 
@@ -274,7 +286,7 @@ pub fn panels(s: &State) -> Vec<El> {
     if cat.map(|c| c.items.is_empty()).unwrap_or(true) && s.mcat != s.mach.len() {
         list = list.child(text("Nothing here yet. Add a file or folder below, or back up now.").font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).py(d.gap()).wrap_anywhere().shrink());
     }
-    let middle = col().grow(1.0).shrink().min_w(270.0).padding(d.gap()).gap(d.gap()).panel(&d)
+    let middle = col().grow(1.0).shrink().min_w(d.size(270.0)).padding(d.gap()).gap(d.gap()).panel(&d)
         .child(text(cat.map(|c| c.name).unwrap_or("Left out")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink())
         .child(row().w_full().gap(d.gap()).center_y().px(d.item_px())
             .child(super::questions::button(&d, "m-refresh", "Refresh".into(), false, |s: &mut State| s.reload_machine()))
@@ -330,7 +342,23 @@ pub fn panels(s: &State) -> Vec<El> {
     for l in s.left_out.iter().filter(|l| !grouped.contains(&l.why.as_str())).take(20) {
         outside = outside.child(text(l.detail.clone()).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
     }
-    let body = if on_out { col().w_full().gap(d.pad()).px(d.item_px()).child(outside) } else { body };
+    // what matters on this computer and is not in the backup yet; one click adds it, only where the engine says it is safe
+    let mut missing = col().w_full().gap(d.gap());
+    if !s.uncovered.is_empty() {
+        missing = missing.child(heading_line(&d, format!("Not backed up yet: {}", crate::today::count(s.uncovered.len(), "place", "places"))));
+        for (i, it) in s.uncovered.iter().take(30).enumerate() {
+            let rel = it.path.clone();
+            let mut line = row().w_full().gap(d.pad()).center_y()
+                .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                    .child(text(format!("~/{}", it.path)).font(style(&d, type_::BODY)).color(t.text).wrap_anywhere().shrink())
+                    .child(text(if it.safe { it.why.clone() } else { format!("{} Look inside before adding.", it.why) }).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()));
+            if it.safe {
+                line = line.child(super::questions::button(&d, &format!("cov-add-{i}"), "Add".into(), false, move |s: &mut State| s.add_covered(&rel)));
+            }
+            missing = missing.child(line);
+        }
+    }
+    let body = if on_out { col().w_full().gap(d.pad()).px(d.item_px()).child(missing).child(outside) } else { body };
 
     // two panes: the categories, and one column with the list, what changed in the chosen item, and the add box
     let right = middle.child(col().w_full().scroll(scroll()).shrink().min_h(0.0).grow(1.0).gap(d.pad()).child(list).child(body));

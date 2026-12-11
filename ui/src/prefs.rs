@@ -127,7 +127,7 @@ pub fn panels(s: &State) -> Vec<El> {
                 .child(text(name.to_string()).font(style(&d, type_::LABEL)).color(t.text)),
         );
     }
-    let tabs = col().w(220.0).padding(d.gap()).gap(d.gap()).side(&d)
+    let tabs = col().w(d.size(220.0)).padding(d.gap()).gap(d.gap()).side(&d)
         // no title here: the header already says Settings
         .child(tabs);
 

@@ -129,6 +129,8 @@ struct State {
     backup: backup::Verdict,
     restore_check: Option<(String, bool)>,
     left_out: Vec<backup::Left>,
+    /// places that matter on this computer and are not in the backup yet (`lifestream coverage`)
+    uncovered: Vec<lifestream::coverage::Item>,
     backup_stamp: String,
     watch_seen: Option<String>,
     commits: Vec<Commit>,
@@ -270,7 +272,7 @@ impl State {
         let mut s = State {
             design: Design::default(), recs, total: 0, auth: None, auth_inbox: Default::default(), auth_pid: Default::default(), flow_return: None, account_user: None, dom_sel: 0, dom_edit: Default::default(), d_name: TextEdit::new(""), d_desc: TextEdit::new(""), d_kinds: TextEdit::new(""), d_folder: TextEdit::new(""), d_new: TextEdit::new(""), domains: lifestream::domains::load(Some(&home_repo().join("domains"))).unwrap_or_else(|_| lifestream::domains::defaults()), stream,
             ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
-            pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
+            pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], uncovered: vec![], backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
             tree: lifestream::tree::Tree::default(), tree_path: PathBuf::new(), tsel: 0, tplan: None, confirm_move: false, last_filed: 0, undo_lines: vec![], undo_inbox: Default::default(),
             f_path: TextEdit::new(""), f_kind: TextEdit::new(""), f_tag: TextEdit::new(""), f_name: TextEdit::new(""), f_year: false, f_new: TextEdit::new(""), r_kind: TextEdit::new(""), f_inbox: TextEdit::new(""), f_root: TextEdit::new(""), f_cap: TextEdit::new(""), mach: vec![], mcat: 0, mit: 0,
         };
@@ -402,6 +404,7 @@ impl State {
         self.backup_stamp = repo::stamp(&self.repo_dir);
         (self.backup, self.restore_check) = backup::current(&self.repo_dir);
         self.left_out = backup::left_out();
+        if !self.fixture { self.uncovered = backup::uncovered(); }
     }
     fn reload_repo(&mut self) {
         self.repo_status = repo::status_line(&self.repo_dir);
@@ -449,6 +452,13 @@ impl State {
             apps::parse_added(&String::from_utf8_lossy(&o.stdout))
         });
     }
+    /// Download the search model into Hestia's own runtime (`lifestream models pull`), as a job.
+    fn setup_models(&mut self) {
+        self.msg = "setting up on-device models: this downloads a small model once".into();
+        self.jobs.start("models-pull", None, || {
+            jobs::run(std::process::Command::new(engine::bin()).args(["models", "pull", lifestream::semantic::DEFAULT_MODEL]), "setting up the models").map(|_| "on-device models are ready".to_string())
+        });
+    }
     fn turn_on_search(&mut self) {
         self.msg = "turning on Hestia Search…".into();
         self.jobs.start("search-on", None, || Ok(setup::enable_extension()));
@@ -486,7 +496,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     };
     let header = row().w_full().h(d.size(28.0)).px(pad).center_y().fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border)
-        .child(row().w(200.0).gap(d.gap()).center_y()
+        .child(row().w(d.size(200.0)).gap(d.gap()).center_y()
             .child(rune::icon(&icons::FLAME, d.size(16.0)).color(acc))
             .child(text("Hestia").font(style(&d, type_::LABEL)).color(t.text_secondary)))
         .child(text(title).font(style(&d, type_::TITLE)).color(t.text).grow(1.0))
@@ -581,6 +591,18 @@ fn system_panel(s: &State) -> El {
         else { "installed" }
     };
     let mut models = card("Models");
+    // what the engine says about Hestia's own runtime, in its own plain sentences
+    if let Some(w) = &st.waiting_for_gpu {
+        models = models.child(text(format!("Waiting for the graphics card… {w}")).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
+    }
+    if let Some(m) = &st.models_missing {
+        models = models.child(text(m.clone()).font(style(&d, type_::LABEL)).color(d.danger()).wrap_anywhere().shrink());
+    } else if st.models_on_demand && st.loaded.is_empty() {
+        models = models.child(text("Models start when needed.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary));
+    }
+    if st.installed.is_empty() && st.models_missing.is_none() {
+        models = models.child(row().child(questions::action(&d, "models-setup", "Set up on-device models", "Setting up…", true, s.jobs.running("models-pull"), |s: &mut State| s.setup_models())));
+    }
     if st.installed.is_empty() {
         models = models.child(text(if st.ollama_up { "No models installed yet." } else { "Models are off. Turn them on to get folder suggestions and search by meaning." }).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
     }
@@ -748,6 +770,20 @@ fn kv(d: &Design, k: &str, v: &str) -> El {
 /// A headless scene: a look and a pane, with whatever data that pane shows.
 /// `HESTIA_LOOK=dark,orange,1.25,airy` styles a snapshot without touching saved settings, so one
 /// scene name covers the whole look matrix (`ui/scripts/snap-matrix.sh`).
+/// Directories under `root`, `depth` levels down (scenes only).
+fn walkdir_dirs(root: &std::path::Path, depth: usize) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if depth == 0 { return out }
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() && !e.file_name().to_string_lossy().starts_with('.') {
+            out.extend(walkdir_dirs(&p, depth - 1));
+            out.push(p);
+        }
+    }
+    out
+}
+
 fn apply_look(settings: &mut Settings, look: &str) {
     use settings::Accent as A;
     for w in look.split(',').map(str::trim) {
@@ -830,6 +866,8 @@ fn main() {
             ("today", |s| scene(s, Pane::Today)),
             ("folders", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_select(h.join("Documents/notes.txt")); scene(s, Pane::Folders) }),
             ("folders-dir", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_select(h.join("Documents/Taxes")); s.tree_undoable = true; s.msg = "Moved ~/Documents/receipts to ~/Documents/Taxes.".into(); scene(s, Pane::Folders) }),
+            // every folder open: the worst case for a long tree (measure with a HOME holding thousands of files)
+            ("folders-all-open", |s| { let h = files::home(); for d in walkdir_dirs(&h, 3) { s.tree_open.insert(d); } s.reload_tree(); scene(s, Pane::Folders) }),
             ("folders-file", |s| { let h = files::home(); s.refresh_plan(); s.reload_tree(); s.tree_select(h.join("Downloads")); scene(s, Pane::Folders) }),
             ("folders-select", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_multi = Some(vec![h.join("Documents/notes.txt"), h.join("Documents/lease-renewal.pdf")]); scene(s, Pane::Folders) }),
             ("apps", |s| { if std::env::var("HESTIA_FIXTURE").is_ok() { s.library = fixture::apps(); } wait_icons(s); scene(s, Pane::Apps) }),
@@ -955,6 +993,19 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("today-q").is_some(), "the first question sits on Today");
         assert!(rt.find("today-answer").is_some(), "with the way to the rest");
+    }
+
+    #[test]
+    fn uncovered_places_show_with_add_only_when_safe() {
+        let mut st = State::with(vec![], None);
+        st.fixture = true;
+        fixture::apply(&mut st, false);
+        st.pane = Pane::Machine;
+        st.mcat = st.mach.len();
+        let mut rt = Runtime::new(st, view, (1280.0, 900.0), Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(rt.find("cov-add-0").is_some(), "a safe place has its Add");
+        assert!(rt.find("cov-add-1").is_none(), "one with something refused inside does not");
     }
 
     #[test]

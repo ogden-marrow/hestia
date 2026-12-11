@@ -311,6 +311,45 @@ fn chevron(d: &crate::design::Design, r: &Row) -> El {
     }
 }
 
+/// One row of the folder tree. Built only for the rows in view (`virtual_rows`), so a home with
+/// thousands of files costs what the screen shows, not what the tree holds.
+fn tree_row(s: &State, r: &Row) -> El {
+    let d = s.design;
+    let t = d.theme();
+    let sel = s.tree_sel.clone();
+    let moving = s.tree_moving.clone().or_else(|| s.tree_moving_many.as_ref().and_then(|l| (l.len() == 1).then(|| l[0].clone())));
+    let many_moving = s.tree_moving_many.as_ref().map(|l| l.len()).filter(|n| *n > 1);
+    let on = match &s.tree_multi { Some(list) => list.contains(&r.path), None => sel.as_deref() == Some(r.path.as_path()) };
+    let hovered = s.tree_hover.as_deref() == Some(r.path.as_path());
+    let target = (r.is_dir && (moving.is_some() || many_moving.is_some())) || hovered;
+    let p = r.path.clone();
+    let icon = rune::icon(if r.is_dir { &crate::icons::FOLDER } else { &crate::icons::DOC }, d.size(16.0)).color(if r.is_dir { d.accent_color() } else { t.text_secondary });
+    let mut row_el = row().key(format!("tr-{}", r.path.display())).w_full().h(d.row_h()).pl(d.item_px() + r.depth as f32 * d.size(18.0)).pr(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
+            .fill(if on { d.select() } else { rune::Color::TRANSPARENT })
+            .border(1.0, if target { d.accent_color().alpha(0.45) } else { rune::Color::TRANSPARENT })
+            .on_press({ let p = p.clone(); move |s: &mut State| s.tree_press(p.clone()) })
+            .on_double_press_tx({ let p = p.clone(); move |s: &mut State, tx: &mut rune::Tx| { if s.tree_multi.is_none() { s.tree_select(p.clone()); s.tree_inline = Some(p.clone()); tx.focus("tv-inline", false); } } })
+            .child(chevron(&d, r))
+            .child(icon)
+            .child(if s.tree_inline.as_deref() == Some(r.path.as_path()) {
+                rune::text_input(&s.tree_rename, style(&d, type_::BODY)).key("tv-inline").single_line().grow(1.0).shrink().min_w(0.0).h(d.row_h() - 6.0).px(d.gap()).radius(d.r(tok::radius::SM))
+                    .fill(t.card).border(1.0, d.accent_color()).color(t.text)
+                    .on_edit(|s: &mut State| &mut s.tree_rename)
+                    .on_submit(|s: &mut State, _: &mut rune::Tx| { s.tree_inline = None; s.tree_rename() })
+                    .on_input_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| { if ev.key == rune::Key::Escape { s.tree_inline = None; true } else { false } })
+            } else {
+                text(r.name.clone()).font(style(&d, type_::BODY)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate()
+            })
+            .child(text(if r.is_dir { String::new() } else { lifestream::human(r.size) }).font(style(&d, type_::LABEL)).color(t.text_secondary));
+    if r.is_dir {
+        let (dir, dir2) = (r.path.clone(), r.path.clone());
+        row_el = row_el
+            .on_drop_files(move |s: &mut State, files: &[PathBuf], _| { s.tree_hover = None; for f in files { let to = dir.join(f.file_name().unwrap_or_default()); s.tree_move(f, &to); } })
+            .on_drop_hover(move |s: &mut State, over, _| s.tree_hover = over.then(|| dir2.clone()));
+    }
+    row_el
+}
+
 pub fn panel(s: &State) -> El {
     let d = s.design;
     let t = d.theme();
@@ -342,38 +381,8 @@ pub fn panel(s: &State) -> El {
             .child(crate::questions::button(&d, "tv-done", "Done".into(), false, |s: &mut State| { s.tree_multi = None; s.tree_moving_many = None })),
         None => row().w_full().child(crate::questions::button(&d, "tv-select", "Select several".into(), false, |s: &mut State| { s.tree_multi = Some(vec![]); s.tree_inline = None })),
     };
-    let mut list = col().w_full().gap(1.0);
-    for r in &s.tree_rows {
-        let on = match &s.tree_multi { Some(list) => list.contains(&r.path), None => sel.as_deref() == Some(r.path.as_path()) };
-        let hovered = s.tree_hover.as_deref() == Some(r.path.as_path());
-        let target = (r.is_dir && (moving.is_some() || many_moving.is_some())) || hovered;
-        let p = r.path.clone();
-        let icon = rune::icon(if r.is_dir { &crate::icons::FOLDER } else { &crate::icons::DOC }, d.size(16.0)).color(if r.is_dir { d.accent_color() } else { t.text_secondary });
-        let mut row_el = row().key(format!("tr-{}", r.path.display())).w_full().h(d.row_h()).pl(d.item_px() + r.depth as f32 * d.size(18.0)).pr(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
-                .fill(if on { d.select() } else { rune::Color::TRANSPARENT })
-                .border(1.0, if target { d.accent_color().alpha(0.45) } else { rune::Color::TRANSPARENT })
-                .on_press({ let p = p.clone(); move |s: &mut State| s.tree_press(p.clone()) })
-                .on_double_press_tx({ let p = p.clone(); move |s: &mut State, tx: &mut rune::Tx| { if s.tree_multi.is_none() { s.tree_select(p.clone()); s.tree_inline = Some(p.clone()); tx.focus("tv-inline", false); } } })
-                .child(chevron(&d, r))
-                .child(icon)
-                .child(if s.tree_inline.as_deref() == Some(r.path.as_path()) {
-                    rune::text_input(&s.tree_rename, style(&d, type_::BODY)).key("tv-inline").single_line().grow(1.0).shrink().min_w(0.0).h(d.row_h() - 6.0).px(d.gap()).radius(d.r(tok::radius::SM))
-                        .fill(t.card).border(1.0, d.accent_color()).color(t.text)
-                        .on_edit(|s: &mut State| &mut s.tree_rename)
-                        .on_submit(|s: &mut State, _: &mut rune::Tx| { s.tree_inline = None; s.tree_rename() })
-                        .on_input_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| { if ev.key == rune::Key::Escape { s.tree_inline = None; true } else { false } })
-                } else {
-                    text(r.name.clone()).font(style(&d, type_::BODY)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate()
-                })
-                .child(text(if r.is_dir { String::new() } else { lifestream::human(r.size) }).font(style(&d, type_::LABEL)).color(t.text_secondary));
-        if r.is_dir {
-            let (dir, dir2) = (r.path.clone(), r.path.clone());
-            row_el = row_el
-                .on_drop_files(move |s: &mut State, files: &[PathBuf], _| { s.tree_hover = None; for f in files { let to = dir.join(f.file_name().unwrap_or_default()); s.tree_move(f, &to); } })
-                .on_drop_hover(move |s: &mut State, over, _| s.tree_hover = over.then(|| dir2.clone()));
-        }
-        list = list.child(row_el);
-    }
+    let mut list = col().key("tree-rows").w_full().gap(1.0).growth(rune::GrowthSpec::default())
+        .virtual_rows(s.tree_rows.len(), d.row_h() + 1.0, |s: &State, i| format!("tr-{}", s.tree_rows[i].path.display()).into(), |s: &State, i| tree_row(s, &s.tree_rows[i]));
     if s.tree_rows.is_empty() {
         list = list.child(text("Nothing to show in this folder.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).py(d.pad()));
     }
@@ -450,6 +459,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// Thousands of files cost what the screen shows (measured: 5,000 rows took 2.6 s and 25,000 layout nodes before windowing).
+    #[test]
+    fn a_five_thousand_row_tree_builds_only_what_is_in_view() {
+        let st = State { tree_rows: (0..5000).map(|i| Row { path: PathBuf::from(format!("/h/big/file-{i}.txt")), name: format!("file-{i}.txt"), depth: 1, is_dir: false, open: false, size: 1, modified: String::new(), kind: String::new() }).collect(), ..State::default() };
+        let mut rt = rune::Runtime::new(st, |s: &State, _: &mut rune::Cx<State>| crate::design::page(&s.design, 900.0, panel(s)), (1100.0, 700.0), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let built = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tr-"))).count();
+        assert!(built > 0 && built < 200, "{built} rows were built for a 5000-row tree");
     }
 
     #[test]
