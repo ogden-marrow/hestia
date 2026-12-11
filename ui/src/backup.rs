@@ -78,6 +78,12 @@ pub fn left_out() -> Vec<Left> {
         .map(|i| Left { path: i.path, why: i.why.to_string(), detail: i.detail, can_include: i.can_include }).collect()
 }
 
+/// Well-known places on this computer that the backup does not hold yet (read-only; adding is the existing add-path flow).
+pub fn uncovered() -> Vec<lifestream::coverage::Item> {
+    let Ok(home) = lifestream::home() else { return vec![] };
+    lifestream::coverage::scan(&lifestream::coverage::Where::this_computer(home)).items
+}
+
 /// The groups, in the order a person reads them; a reason this build does not know goes last under its own words.
 pub const GROUPS: [(&str, &[&str]); 5] = [
     ("Too large", &["too_large"]),
