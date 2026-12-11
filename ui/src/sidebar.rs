@@ -28,7 +28,7 @@ pub fn panel(s: &State) -> El {
         .child(nav(&d, "nav-stream", Some(&icons::TODAY), "Stream", if s.bundles.is_empty() { String::new() } else { s.bundles.len().to_string() }, here == Place::Stream, |s| s.go_place(Place::Stream)))
         .child(nav(&d, "nav-library", Some(&icons::FOLDER), "Library", String::new(), here == Place::Library, |s| s.go_place(Place::Library)))
         .child(nav(&d, "nav-computer", Some(&icons::LAPTOP), "Computer", String::new(), here == Place::Computer, |s| s.go_place(Place::Computer)));
-    col().w(220.0).padding(d.gap()).gap(d.gap()).side(&d)
+    col().w(d.size(220.0)).padding(d.gap()).gap(d.gap()).side(&d)
         .child(c.scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0))
         .child(nav(&d, "nav-settings", Some(&icons::SETTINGS), "Settings", String::new(), here == Place::Settings, |s| s.go_pane(Pane::Settings)))
 }

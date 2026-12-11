@@ -264,7 +264,7 @@ pub fn panels(s: &State) -> Vec<El> {
             .child(text("Left out".to_string()).font(style(&d, type_::LABEL)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
             .child(text(if s.left_out.len() + s.uncovered.len() == 0 { "None".to_string() } else { (s.left_out.len() + s.uncovered.len()).to_string() }).font(style(&d, type_::LABEL)).color(t.text_secondary)),
     );
-    let left = col().w(240.0).padding(d.gap()).gap(d.gap()).side(&d)
+    let left = col().w(d.size(240.0)).padding(d.gap()).gap(d.gap()).side(&d)
         // no title here: the tab above already says Backup
         .child(cats);
 
@@ -286,7 +286,7 @@ pub fn panels(s: &State) -> Vec<El> {
     if cat.map(|c| c.items.is_empty()).unwrap_or(true) && s.mcat != s.mach.len() {
         list = list.child(text("Nothing here yet. Add a file or folder below, or back up now.").font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).py(d.gap()).wrap_anywhere().shrink());
     }
-    let middle = col().grow(1.0).shrink().min_w(270.0).padding(d.gap()).gap(d.gap()).panel(&d)
+    let middle = col().grow(1.0).shrink().min_w(d.size(270.0)).padding(d.gap()).gap(d.gap()).panel(&d)
         .child(text(cat.map(|c| c.name).unwrap_or("Left out")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink())
         .child(row().w_full().gap(d.gap()).center_y().px(d.item_px())
             .child(super::questions::button(&d, "m-refresh", "Refresh".into(), false, |s: &mut State| s.reload_machine()))

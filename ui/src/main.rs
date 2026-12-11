@@ -478,7 +478,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     };
     let header = row().w_full().h(d.size(28.0)).px(pad).center_y().fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.card_border)
-        .child(row().w(200.0).gap(d.gap()).center_y()
+        .child(row().w(d.size(200.0)).gap(d.gap()).center_y()
             .child(rune::icon(&icons::FLAME, d.size(16.0)).color(acc))
             .child(text("Hestia").font(style(&d, type_::LABEL)).color(t.text_secondary)))
         .child(text(title).font(style(&d, type_::TITLE)).color(t.text).grow(1.0))
@@ -752,6 +752,20 @@ fn kv(d: &Design, k: &str, v: &str) -> El {
 /// A headless scene: a look and a pane, with whatever data that pane shows.
 /// `HESTIA_LOOK=dark,orange,1.25,airy` styles a snapshot without touching saved settings, so one
 /// scene name covers the whole look matrix (`ui/scripts/snap-matrix.sh`).
+/// Directories under `root`, `depth` levels down (scenes only).
+fn walkdir_dirs(root: &std::path::Path, depth: usize) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if depth == 0 { return out }
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() && !e.file_name().to_string_lossy().starts_with('.') {
+            out.extend(walkdir_dirs(&p, depth - 1));
+            out.push(p);
+        }
+    }
+    out
+}
+
 fn apply_look(settings: &mut Settings, look: &str) {
     use settings::Accent as A;
     for w in look.split(',').map(str::trim) {
@@ -834,6 +848,8 @@ fn main() {
             ("today", |s| scene(s, Pane::Today)),
             ("folders", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_select(h.join("Documents/notes.txt")); scene(s, Pane::Folders) }),
             ("folders-dir", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_select(h.join("Documents/Taxes")); s.tree_undoable = true; s.msg = "Moved ~/Documents/receipts to ~/Documents/Taxes.".into(); scene(s, Pane::Folders) }),
+            // every folder open: the worst case for a long tree (measure with a HOME holding thousands of files)
+            ("folders-all-open", |s| { let h = files::home(); for d in walkdir_dirs(&h, 3) { s.tree_open.insert(d); } s.reload_tree(); scene(s, Pane::Folders) }),
             ("folders-file", |s| { let h = files::home(); s.refresh_plan(); s.reload_tree(); s.tree_select(h.join("Downloads")); scene(s, Pane::Folders) }),
             ("folders-select", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_multi = Some(vec![h.join("Documents/notes.txt"), h.join("Documents/lease-renewal.pdf")]); scene(s, Pane::Folders) }),
             ("apps", |s| { if std::env::var("HESTIA_FIXTURE").is_ok() { s.library = fixture::apps(); } wait_icons(s); scene(s, Pane::Apps) }),
