@@ -11,8 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const DEFAULT_HOST: &str = "http://127.0.0.1:11434";
-pub const DEFAULT_MODEL: &str = "nomic-embed-text";
+/// Hestia's own private model runtime (never the system Ollama); `model_host=` in the settings overrides it.
+pub const DEFAULT_HOST: &str = crate::models::DEFAULT_HOST;
+pub const DEFAULT_MODEL: &str = crate::models::DEFAULT_EMBED_MODEL;
 const BATCH: usize = 64;
 
 pub struct Row {
@@ -111,8 +112,9 @@ fn normalize(mut v: Vec<f32>) -> Vec<f32> {
     v
 }
 
-fn embed_batch(host: &str, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+fn embed_batch(host: &str, model: &str, dir: &Path, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
     ensure_local(host)?;
+    crate::models::gate(host, dir, Path::new("/sys/class/drm"))?; // a busy graphics card defers the job; nothing is loaded
     let agent = local_agent(Duration::from_secs(300));
     let mut last = None;
     for _ in 0..2 {
@@ -138,7 +140,7 @@ fn embed_batch(host: &str, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32
             Err(e) => last = Some(e),
         }
     }
-    bail!("embedding request failed (is `ollama serve` running and `{model}` pulled?): {}", last.unwrap())
+    bail!("embedding request failed (is Hestia's model runtime reachable, and is `{model}` downloaded? `lifestream models pull {model}`): {}", last.unwrap())
 }
 
 /// What gets embedded: names and labels only, never contents.
@@ -178,7 +180,7 @@ pub fn embed(recs: &[Record], dir: &Path, host: &str, model: &str, all: bool) ->
     let started = std::time::Instant::now();
     for (i, chunk) in todo.chunks(BATCH).enumerate() {
         let texts: Vec<String> = chunk.iter().map(|c| c.1.clone()).collect();
-        let vecs = embed_batch(host, model, &texts)?;
+        let vecs = embed_batch(host, model, dir, &texts)?;
         for (c, v) in chunk.iter().zip(vecs) {
             keep.push(Row { id: c.0.clone(), text_hash: c.2.clone(), vec: v });
         }
@@ -198,7 +200,7 @@ pub fn search(recs: &[Record], dir: &Path, host: &str, model: &str, query: &str)
     if rows.is_empty() {
         bail!("no embeddings yet: run `lifestream embed` first");
     }
-    let q = embed_batch(host, model, &[format!("search_query: {query}")])?.remove(0);
+    let q = embed_batch(host, model, dir, &[format!("search_query: {query}")])?.remove(0);
     let live: std::collections::HashSet<&str> = recs.iter().filter(|r| r.status != "gone").map(|r| r.id.as_str()).collect();
     let mut scored: Vec<(f32, String)> = rows
         .iter()
