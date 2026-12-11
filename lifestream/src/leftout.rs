@@ -48,7 +48,7 @@ pub struct Item {
 }
 
 /// A path that can be shown as it is, or None.
-fn shown(p: &str) -> Option<String> {
+pub(crate) fn shown(p: &str) -> Option<String> {
     let odd = |c: char| c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FFFD}' | '\\');
     let ok = !p.is_empty()
         && p.chars().count() <= PATH_LEN_CAP

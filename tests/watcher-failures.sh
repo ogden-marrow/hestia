@@ -306,5 +306,20 @@ rm -f "$HOME/.config/big/huge.bin" "$HOME/.outside"; HESTIA_MAX_FILE_BYTES=1000 
 "$ls_bin" left-out | grep -qE 'huge.bin|\.outside' && fail "a fixed problem is still listed"
 # damaged lists are skipped, never fatal
 printf 'garbage\n{"why":"nope"}\n' >> "$state/skipped.jsonl"; "$ls_bin" left-out >/dev/null || fail "a damaged list made left-out fail"
+
+# ---- #229: GitHub refusing a push for a file's size is a FAILED result with one fixed phrase (no file name), and
+# `lifestream backup-state` turns it into its fixed sentence; the commits stay local, nothing is deleted or rewritten
+fresh; paths '~/.bashrc'; echo 'export A=1' > "$HOME/.bashrc"; watch; want 'ok:*pushed*' "the first push failed"
+mkdir -p "$S/remote.git/hooks"
+printf '#!/bin/sh\necho "remote: error: File secret-name.bin is 120.00 MB; this exceeds GitHub'"'"'s file size limit of 100.00 MB" >&2\necho "remote: error: GH001: Large files detected." >&2\nexit 1\n' > "$S/remote.git/hooks/pre-receive"
+chmod +x "$S/remote.git/hooks/pre-receive"
+echo 'export B=2' >> "$HOME/.bashrc"; watch
+[ "$rc" = 1 ] || fail "a push refused for size must exit 1 (got $rc)"
+want 'FAILED: push refused: a file is too big for GitHub*' "a size rejection was not reported with the fixed phrase"
+case "$(result)" in *secret-name*) fail "the file name from GitHub's words was kept: $(result)" ;; esac
+"$ls_bin" backup-state --share "$HOME/.local/share" | grep -q '"state":"failing"' || fail "a size rejection must be a failing backup: $("$ls_bin" backup-state --share "$HOME/.local/share")"
+"$ls_bin" backup-state --share "$HOME/.local/share" | grep -q 'GitHub refused a file because it is too big' || fail "the fixed sentence is missing"
+[ -n "$(git -C "$r" log origin/main..HEAD --oneline)" ] || fail "the refused commit must stay in the repository (nothing deleted or rewritten)"
+
 [ "$bad" = 0 ] || exit 1
 echo "watcher failures ok"

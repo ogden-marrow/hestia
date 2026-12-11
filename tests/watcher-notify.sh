@@ -194,4 +194,41 @@ tray; tray
 [ "$(sent)" = 0 ] || fail "notifications=off: the tray still sent one"
 [ ! -e "$share/notified.json" ] || fail "notifications=off: nothing was told, so nothing may be remembered"
 
+# ---- #229: the private repository getting big is advice. 80% says so in `reason` and never changes the state;
+# only 90% raises ONE notification (the same stubbed notify-send), once per episode, and never with notifications=off.
+# The budget is 2 MB (repo_budget_mb=2); random files grow the repository to the share wanted, measured by the engine itself.
+fresh 1; mkdir -p "$HOME/.config/hestia"; budget=$((2 * 1048576))
+printf 'home=%s\nrepo_budget_mb=2\n' "$r" > "$HOME/.config/hestia/settings"
+ago 1 "ok: 0 commit(s), up to date"
+rs() { "$ls_bin" repo-size --repo "$r" --share "$HOME/.local/share"; }
+field() { rs | grep -o "\"$1\":[0-9]*" | head -1 | cut -d: -f2; }
+grow() { # share wanted in percent: add one random file to reach it
+  local have want; have="$(field bytes)"; want=$(( budget * $1 / 100 ))
+  [ "$want" -gt "$have" ] || fail "cannot grow to $1% (have $have of $budget)"
+  head -c $(( want - have - 4096 )) /dev/urandom > "$r/blob$1.bin"; git -C "$r" add -A; git -C "$r" commit -qm "blob $1"
+}
+case "$(state)" in *'"repo":{'*) ;; *) fail "backup-state has no repo key: $(state)" ;; esac
+case "$(state)" in *getting\ big*) fail "advice for a tiny repository: $(state)" ;; esac
+grow 70; p="$(field percent)"; [ "$p" -ge 68 ] && [ "$p" -le 72 ] || fail "grew to $p%, wanted about 70"
+case "$(state)" in *getting\ big*) fail "advice below 80%: $(state)" ;; esac
+"$ls_bin" backup-state --share "$HOME/.local/share" --notify >/dev/null; [ "$(sent)" = 0 ] || fail "70% sent a notification"
+grow 85; p="$(field percent)"; [ "$p" -ge 80 ] && [ "$p" -lt 90 ] || fail "grew to $p%, wanted 80-89"
+is '"state":"ok"' "getting big ($p% of its space). Hestia leaves large files out; see what is taking space." || fail "80-89%: ok plus advice: $(state)"
+is '"notify":false' '"state":"ok"' || fail "80-89% must not be news: $(state)"
+"$ls_bin" backup-state --share "$HOME/.local/share" --notify >/dev/null; [ "$(sent)" = 0 ] || fail "advice below 90% sent a notification: $(cat "$calls")"
+state | grep -q '"largest":\[{"bytes":[0-9]*,"path":"blob70.bin"' || fail "the largest file is not listed: $(state)"
+case "$(rs)" in *"$HOME"*|*"$r"*) fail "repo-size printed an absolute path: $(rs)" ;; esac
+grow 95; "$ls_bin" backup-state --share "$HOME/.local/share" --notify >/dev/null
+[ "$(sent)" = 1 ] || fail "90% should send ONE notification (sent $(sent))"
+case "$(head -1 "$calls")" in "normal | Hestia: your private backup is getting big | Your private backup is getting big ("*"% of its space)."*) ;; *) fail "the size notification is wrong: $(head -1 "$calls")" ;; esac
+case "$(cat "$calls")" in */*|*"$HOME"*) fail "the size notification holds a path: $(cat "$calls")" ;; esac
+"$ls_bin" backup-state --share "$HOME/.local/share" --notify >/dev/null; "$ls_bin" backup-state --share "$HOME/.local/share" --notify >/dev/null
+[ "$(sent)" = 1 ] || fail "the same size episode was told again"
+is '"state":"ok"' '"notify":false' || fail "a full repository is advice, never a failing backup: $(state)"
+# notifications=off: the advice is still there, nothing is sent
+fresh 1; mkdir -p "$HOME/.config/hestia"; printf 'home=%s\nrepo_budget_mb=2\nnotifications=off\n' "$r" > "$HOME/.config/hestia/settings"; ago 1 "ok: 0 commit(s), up to date"
+grow 95; "$ls_bin" backup-state --share "$HOME/.local/share" --notify >/dev/null
+[ "$(sent)" = 0 ] || fail "notifications=off still sent the size notification"
+case "$(state)" in *getting\ big*) ;; *) fail "off: the advice must still show: $(state)" ;; esac
+
 echo "watcher notification checks passed"

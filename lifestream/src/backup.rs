@@ -33,6 +33,10 @@ pub struct State {
     pub last_ok: Option<i64>,
     pub notify: bool,
     pub rehearsal: Rehearsal,
+    /// the home repository's size against its budget (#229); advice only, never changes `state`
+    pub repo: Option<crate::reposize::RepoSize>,
+    /// the repository is at 90% of its budget and that was not yet told (not part of `notify`: a problem and advice are told apart)
+    pub size_due: bool,
 }
 
 /// The last restore rehearsal (`<share>/hestia/rehearsal.json`, written by `rehearse.sh`). Only the time and the verdict are
@@ -75,7 +79,7 @@ fn rehearsal(dir: &Path, now: i64) -> Rehearsal {
 
 impl State {
     fn quiet(state: &'static str, last_ok: Option<i64>) -> Self {
-        State { state, since: None, reason: None, failing_runs: 0, last_ok, notify: false, rehearsal: Rehearsal::never() }
+        State { state, since: None, reason: None, failing_runs: 0, last_ok, notify: false, rehearsal: Rehearsal::never(), repo: None, size_due: false }
     }
     /// Does this state need a person (and so can it be an "episode")?
     pub fn needs_you(&self) -> bool {
@@ -83,7 +87,8 @@ impl State {
     }
     pub fn to_json(&self) -> String {
         let t = |s: Option<i64>| s.and_then(|s| DateTime::from_timestamp(s, 0)).map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true));
-        json!({"state": self.state, "since": t(self.since), "reason": self.reason, "failing_runs": self.failing_runs, "last_ok": t(self.last_ok), "notify": self.notify,
+        json!({"state": self.state, "since": t(self.since), "reason": self.reason, "failing_runs": self.failing_runs, "last_ok": t(self.last_ok), "notify": self.notify || self.size_due,
+              "repo": self.repo.as_ref().map(|r| r.to_json()),
               "rehearsal": {"at": t(self.rehearsal.at), "result": self.rehearsal.result, "age_days": self.rehearsal.age_days}}).to_string()
     }
 }
@@ -160,6 +165,8 @@ fn failure_sentence(result: &str) -> &'static str {
         "Your backup repository is public, so nothing is sent to it. Open Hestia to fix this."
     } else if r.contains("sso") {
         "Your organisation needs you to approve Hestia on GitHub."
+    } else if r.contains("too big") {
+        crate::reposize::REFUSED_SIZE
     } else if r.contains("secret") {
         "Hestia held your backup back because a file may hold a secret. Open Hestia to see what to do."
     } else {
@@ -176,6 +183,11 @@ pub fn compute(dir: &Path, now: i64, notifications: bool) -> State {
 
 /// `compute` for a given home repository (`None`: no opinion about it, only the watcher's files count).
 pub fn compute_in(dir: &Path, repo: Option<&Path>, now: i64, notifications: bool) -> State {
+    compute_sized(dir, repo, now, notifications, crate::reposize::budget_bytes())
+}
+
+/// `compute_in` with the repository's space budget given (bytes).
+pub fn compute_sized(dir: &Path, repo: Option<&Path>, now: i64, notifications: bool, budget: u64) -> State {
     let mut st = policy(dir, now, notifications);
     if !st.needs_you() {
         let local = repo.map_or(Local::NoOpinion, |r| local_view(r, dir, now));
@@ -186,7 +198,30 @@ pub fn compute_in(dir: &Path, repo: Option<&Path>, now: i64, notifications: bool
         r.push('\n');
         r.push_str(line);
     }
+    size_advice(st, repo, dir, budget, notifications)
+}
+
+/// #229: how big the home repository is. From 80% of its budget the reason says so (a second line when there already is one);
+/// from 90% the one notification is due, once, until it falls below 80% again. It never changes `state`: it is advice.
+fn size_advice(mut st: State, repo: Option<&Path>, dir: &Path, budget: u64, notifications: bool) -> State {
+    use crate::reposize::{advice, measure, NOTIFY_PERCENT, WARN_PERCENT};
+    // the same gate as the rest of the home repository's judging: nothing to say until Hestia has made it
+    let Some(r) = repo.filter(|r| r.join("tree.toml").is_file()).and_then(|r| measure(r, budget)) else { return st };
+    if r.percent >= WARN_PERCENT {
+        let line = advice(r.percent);
+        st.reason = Some(match st.reason.take() {
+            Some(first) => format!("{first}\n{line}"),
+            None => line,
+        });
+        st.size_due = r.percent >= NOTIFY_PERCENT && notifications && !size_told(dir);
+    }
+    st.repo = Some(r);
     st
+}
+
+/// Was the size warning already told? One record, `notified-size.json`; removed when the repository is under 80% again.
+fn size_told(dir: &Path) -> bool {
+    dir.join("notified-size.json").is_file()
 }
 
 /// What the home repository itself says, read offline.
@@ -208,7 +243,7 @@ fn repo_dir() -> Option<PathBuf> {
     crate::settings_home().or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join("Home")))
 }
 
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -297,7 +332,7 @@ fn overlay(st: State, local: Local, dir: &Path, notifications: bool) -> State {
         Local::Unpushed { since } => ("failing", since, "Your newest changes have not reached your private copy for over a day."),
     };
     let notify = notifications && notified_episode(dir) != Some(since);
-    State { state, since: Some(since), reason: Some(sentence.to_string()), failing_runs: 0, last_ok: st.last_ok, notify, rehearsal: Rehearsal::never() }
+    State { state, since: Some(since), reason: Some(sentence.to_string()), failing_runs: 0, last_ok: st.last_ok, notify, rehearsal: Rehearsal::never(), repo: None, size_due: false }
 }
 
 fn policy(dir: &Path, now: i64, notifications: bool) -> State {
@@ -326,7 +361,7 @@ fn policy(dir: &Path, now: i64, notifications: bool) -> State {
     let age = (now - since).max(0);
     let reason = if state == "failing" { format!("{} It has not worked for {}.", sentence, hours(age)) } else { format!("{} Nothing has finished for {}.", sentence, hours(now - last_ok.unwrap_or(since))) };
     let notify = notifications && age >= NOTIFY_AFTER && notified != Some(since);
-    State { state, since: Some(since), reason: Some(reason), failing_runs: runs_n, last_ok, notify, rehearsal: Rehearsal::never() }
+    State { state, since: Some(since), reason: Some(reason), failing_runs: runs_n, last_ok, notify, rehearsal: Rehearsal::never(), repo: None, size_due: false }
 }
 
 /// `<share>/hestia`: where the watcher keeps its files.
@@ -337,6 +372,8 @@ pub fn dir_of(share: Option<PathBuf>) -> Result<PathBuf> {
 /// The words of the one desktop notification, for everyone who sends it (the watcher after each run and the tray every
 /// minute, both through `tell_in`). The body of "needs you" is the state's own plain sentence.
 pub const TITLE: &str = "Hestia: your backup needs you";
+/// The title of the one notification that the private repository is nearly full (#229).
+pub const TITLE_SIZE: &str = "Hestia: your private backup is getting big";
 /// The one quiet line when a told problem is over.
 pub const RECOVERED_TITLE: &str = "Hestia";
 pub const RECOVERED_BODY: &str = "Your backup is working again.";
@@ -354,25 +391,48 @@ pub enum Told {
 /// exclusive lock on `notified.lock` makes decide-send-remember one at a time, so the tray and the watcher never both tell
 /// the same episode. `send(urgency, title, body)` is true when the notification went out; only then is the episode recorded.
 pub fn tell_in(dir: &Path, repo: Option<&Path>, now: i64, on: bool, send: &mut dyn FnMut(&str, &str, &str) -> bool) -> Result<(State, Told)> {
+    tell_sized(dir, repo, now, on, crate::reposize::budget_bytes(), send)
+}
+
+/// `tell_in` with the repository's space budget given (bytes).
+pub fn tell_sized(dir: &Path, repo: Option<&Path>, now: i64, on: bool, budget: u64, send: &mut dyn FnMut(&str, &str, &str) -> bool) -> Result<(State, Told)> {
     fs::create_dir_all(dir)?;
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("notified.lock"))?;
     lock.lock()?;
-    let mut st = compute_in(dir, repo, now, on);
+    let mut st = compute_sized(dir, repo, now, on, budget);
+    let size_line = st.repo.as_ref().map(|r| crate::reposize::advice(r.percent));
     let told = if st.state == "ok" {
-        if mark(dir, &st)? && on && send("low", RECOVERED_TITLE, RECOVERED_BODY) { Told::Recovered } else { Told::Nothing }
+        if mark(dir, &st)? && on && send("low", RECOVERED_TITLE, RECOVERED_BODY) {
+            Told::Recovered
+        } else if let (true, Some(line)) = (st.size_due, size_line.as_deref()) {
+            // the repository is nearly full: the one piece of advice that is told while the backup itself is fine
+            if send("normal", TITLE_SIZE, line) { mark_size(dir)?; st.size_due = false; Told::NeedsYou } else { Told::Nothing }
+        } else {
+            Told::Nothing
+        }
     } else if st.notify {
-        // a second line (the restore check) joins the first in a one-line notification
+        // a second line (the restore check, the size advice) joins the first in a one-line notification
         let body = st.reason.as_deref().unwrap_or_default().replace('\n', " ");
         if !body.is_empty() && send("normal", TITLE, &body) {
             mark(dir, &st)?;
+            if st.size_due {
+                mark_size(dir)?;
+                st.size_due = false;
+            }
             st.notify = false;
             Told::NeedsYou
         } else {
             Told::Nothing
         }
+    } else if let (true, Some(line)) = (st.size_due, size_line.as_deref()) {
+        // a problem exists but is not yet due; the size advice alone is
+        if send("normal", TITLE_SIZE, line) { mark_size(dir)?; st.size_due = false; Told::NeedsYou } else { Told::Nothing }
     } else {
         Told::Nothing
     };
+    if st.repo.as_ref().is_some_and(|r| r.percent < crate::reposize::WARN_PERCENT) {
+        let _ = fs::remove_file(dir.join("notified-size.json"));
+    }
     Ok((st, told))
 }
 
@@ -400,6 +460,14 @@ pub fn check() -> Option<String> {
     if st.needs_you() { st.reason } else { None }
 }
 
+fn mark_size(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join("notified-size.json.tmp");
+    fs::write(&tmp, "{\"told\":true}\n")?;
+    fs::rename(&tmp, dir.join("notified-size.json"))?;
+    Ok(())
+}
+
 /// Remember that this episode was told (a problem), or forget it (the backup works again). Unknown changes nothing.
 /// True when it just closed an episode that had been told.
 pub fn mark(dir: &Path, st: &State) -> Result<bool> {
@@ -423,17 +491,23 @@ pub fn cmd(share: Option<PathBuf>, notify: bool) -> Result<()> {
     let on = notifications_on();
     let now = Utc::now().timestamp();
     let st = if notify { tell_in(&dir, repo_dir().as_deref(), now, on, &mut desktop)?.0 } else { compute(&dir, now, on) };
-    println!("{}", report(&st, &dir, crate::coverage::missing_count()));
+    // the largest files are only listed here, for the person looking (cached; the tray's every-minute check never scans)
+    let full = st.repo.as_ref().and_then(|_| repo_dir()).and_then(|r| crate::reposize::measure_full(&r, crate::reposize::budget_bytes(), &dir));
+    println!("{}", report(&st, &dir, crate::coverage::missing_count(), full));
     Ok(())
 }
 
 /// The line `backup-state` prints: the state plus `left_out` (`{"count":N,"by_why":{...}}`, from the left-out lists in `dir`:
 /// counts only, never a path). It never changes the state or `notify`: something left out is not a failing backup.
-pub fn report(st: &State, dir: &Path, coverage_missing: usize) -> String {
+pub fn report(st: &State, dir: &Path, coverage_missing: usize, repo: Option<crate::reposize::RepoSize>) -> String {
     let mut v: Value = serde_json::from_str(&st.to_json()).unwrap_or_else(|_| json!({}));
     v["left_out"] = crate::leftout::summary_json(dir);
     // #228: how many places that matter are not captured (`lifestream coverage`); a count, never a path, never the state
     v["coverage"] = json!({"missing": coverage_missing});
+    // #229: `repo` (size, budget, percent, the largest files); advice only, it never changes the state
+    if let Some(r) = repo {
+        v["repo"] = r.to_json();
+    }
     v.to_string()
 }
 
@@ -521,18 +595,18 @@ mod tests {
     #[test]
     fn left_out_is_counted_by_reason_without_paths_and_never_changes_the_state() {
         let d = dir_with(&[(NOW - H, "ok: 1 commit(s), pushed")]);
-        let r = report(&compute(&d, NOW, true), &d, 4);
+        let r = report(&compute(&d, NOW, true), &d, 4, None);
         assert!(r.contains(r#""left_out":{"by_why":{"link_outside_home":0,"#) && r.contains(r#""count":0}"#), "{r}");
         fs::write(d.join("skipped.jsonl"), concat!(r#"{"why":"too_large","path":".config/secretive-name","since":1,"bytes":9,"limit":1}"#, "\n", "garbage\n", r#"{"why":"private_by_rule","path":".ssh/config","since":1}"#, "\n")).unwrap();
         fs::write(d.join("withheld.jsonl"), r#"{"why":"withheld_secret_lines","path":".bashrc","since":1,"count":2}"#).unwrap();
         let s = compute(&d, NOW, true);
-        let r = report(&s, &d, 0);
+        let r = report(&s, &d, 0, None);
         let v: Value = serde_json::from_str(&r).unwrap();
         assert_eq!((v["state"].as_str(), v["notify"].as_bool()), (Some("ok"), Some(false)), "left out is not a failing backup");
         assert_eq!(v["left_out"]["count"], 3);
         assert_eq!((v["left_out"]["by_why"]["too_large"].as_u64(), v["left_out"]["by_why"]["private_by_rule"].as_u64(), v["left_out"]["by_why"]["withheld_secret_lines"].as_u64()), (Some(1), Some(1), Some(1)));
         assert_eq!(v["coverage"]["missing"], 0, "the count rides along");
-        assert!(report(&s, &d, 4).contains(r#""coverage":{"missing":4}"#));
+        assert!(report(&s, &d, 4, None).contains(r#""coverage":{"missing":4}"#));
         assert!(!r.contains("secretive") && !r.contains(".ssh") && !r.contains("bashrc"), "counts only, never a path: {r}");
     }
 
@@ -931,5 +1005,163 @@ mod tests {
         let v: Value = serde_json::from_str(&fs::read_to_string(d.join("private-check.json")).unwrap()).unwrap();
         assert_eq!((v["slug"].as_str(), v["private"].as_bool()), (Some("ada/home"), Some(false)), "a refused record changes nothing");
         assert_eq!(v.as_object().unwrap().len(), 3, "time, name and yes/no only: {v}");
+    }
+
+    // ---- #229: the size of the private repository
+
+    /// a home repository (tree.toml and one incompressible file, committed now) and a data folder; returns (share, repo, bytes)
+    fn sized_home(tag: &str) -> (PathBuf, PathBuf, u64) {
+        let d = fresh();
+        let r = d.join(format!("home-{tag}"));
+        fs::create_dir_all(&r).unwrap();
+        let g = |a: &[&str]| assert!(Command::new("git").arg("-C").arg(&r).args(["-c", "user.email=t@t.t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]).args(a).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+        g(&["init", "-q", "-b", "main"]);
+        fs::write(r.join("tree.toml"), "").unwrap();
+        let mut x = 12345u32;
+        let blob: Vec<u8> = (0..400_000u32).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (x >> 24) as u8 }).collect();
+        fs::write(r.join("big.bin"), blob).unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-q", "-m", "x"]);
+        let bytes = crate::reposize::measure(&r, 1 << 30).unwrap().bytes;
+        fs::write(d.join("watch-history.jsonl"), format!("{}\n", json!({"at": now_real() - 60, "result": "ok: 1 commit(s), pushed", "commits": 1}))).unwrap();
+        (d, r, bytes)
+    }
+    /// the budget at which the repository is exactly `pct` percent full
+    fn budget_for(bytes: u64, pct: u64) -> u64 {
+        let b = (bytes * 100).div_ceil(pct + 1) + 1; // the largest budget that still gives pct (floor)
+        assert_eq!(bytes * 100 / b, pct, "test setup");
+        b
+    }
+    fn now_real() -> i64 {
+        Utc::now().timestamp()
+    }
+
+    #[test]
+    fn the_size_thresholds_are_advice_only() {
+        let (d, r, bytes) = sized_home("t");
+        for (pct, advice, due) in [(79, false, false), (80, true, false), (89, true, false), (90, true, true), (100, true, true), (250, true, true)] {
+            let s = compute_sized(&d, Some(&r), now_real(), true, budget_for(bytes, pct));
+            assert_eq!(s.repo.as_ref().unwrap().percent, pct);
+            assert_eq!(s.reason.is_some(), advice, "{pct}%");
+            assert_eq!((s.size_due, s.state), (due, "ok"), "{pct}%: advice never changes the state");
+            assert!(!s.notify, "{pct}%: `notify` is for problems");
+            if advice {
+                assert_eq!(s.reason.as_deref(), Some(format!("Your private backup is getting big ({pct}% of its space). Hestia leaves large files out; see what is taking space.").as_str()));
+            }
+            let j: Value = serde_json::from_str(&s.to_json()).unwrap();
+            assert_eq!(j["notify"], due, "{pct}%: the printed notify says a notification is due");
+            assert_eq!(j["repo"]["percent"], pct);
+            assert_eq!(j["repo"]["bytes"], bytes);
+        }
+        // notifications off: the advice stays, nothing is due
+        let s = compute_sized(&d, Some(&r), now_real(), false, budget_for(bytes, 95));
+        assert_eq!((s.reason.is_some(), s.size_due), (true, false));
+    }
+
+    #[test]
+    fn the_size_notification_is_one_per_episode_and_only_from_ninety_percent() {
+        let (d, r, bytes) = sized_home("e");
+        let calls = std::cell::RefCell::new(Vec::<(String, String, String)>::new());
+        let tell = |pct: u64, on: bool| {
+            let mut send = |u: &str, t: &str, b: &str| {
+                calls.borrow_mut().push((u.into(), t.into(), b.into()));
+                true
+            };
+            tell_sized(&d, Some(&r), now_real(), on, budget_for(bytes, pct), &mut send).unwrap()
+        };
+        tell(79, true);
+        tell(89, true);
+        assert!(calls.borrow().is_empty(), "nothing below 90%");
+        tell(95, false);
+        assert!(calls.borrow().is_empty(), "notifications are off");
+        let (st, told) = tell(95, true);
+        assert_eq!((told, st.size_due, st.state), (Told::NeedsYou, false, "ok"));
+        assert_eq!(calls.borrow().len(), 1);
+        assert_eq!(calls.borrow()[0].0, "normal");
+        assert_eq!(calls.borrow()[0].1, TITLE_SIZE);
+        assert!(calls.borrow()[0].2.starts_with("Your private backup is getting big (95% of its space)."));
+        tell(96, true);
+        tell(85, true); // still the same episode: it has not fallen below 80%
+        tell(95, true);
+        assert_eq!(calls.borrow().len(), 1, "once per episode");
+        tell(70, true); // the episode is over
+        tell(92, true);
+        assert_eq!(calls.borrow().len(), 2, "a new episode is told again");
+    }
+
+    #[test]
+    fn size_advice_joins_a_real_problem_and_is_told_with_it_once() {
+        let (d, r, bytes) = sized_home("p");
+        let now = now_real();
+        fs::write(d.join("watch-history.jsonl"), format!("{}\n", json!({"at": now - 10 * H, "result": "FAILED: push failed: boom", "commits": 0}))).unwrap();
+        let sent = std::cell::RefCell::new(Vec::<String>::new());
+        let mut send = |_: &str, _: &str, b: &str| {
+            sent.borrow_mut().push(b.to_string());
+            true
+        };
+        let (st, told) = tell_sized(&d, Some(&r), now, true, budget_for(bytes, 93), &mut send).unwrap();
+        assert_eq!((st.state, told), ("failing", Told::NeedsYou));
+        assert_eq!(sent.borrow().len(), 1, "one notification carries both lines");
+        assert!(sent.borrow()[0].contains("Your backup keeps failing") && sent.borrow()[0].contains("getting big (93%"), "{sent:?}");
+        assert!(d.join("notified-size.json").is_file(), "the size episode was told with it");
+        let (_, told) = tell_sized(&d, Some(&r), now, true, budget_for(bytes, 93), &mut send).unwrap();
+        assert_eq!(told, Told::Nothing);
+    }
+
+    #[test]
+    fn a_size_advice_alone_does_not_hurry_a_young_problem() {
+        let (d, r, bytes) = sized_home("y");
+        let now = now_real();
+        fs::write(d.join("watch-history.jsonl"), format!("{}\n", json!({"at": now - H, "result": "FAILED: push failed: boom", "commits": 0}))).unwrap();
+        let sent = std::cell::RefCell::new(Vec::<String>::new());
+        let mut send = |_: &str, _: &str, b: &str| {
+            sent.borrow_mut().push(b.to_string());
+            true
+        };
+        tell_sized(&d, Some(&r), now, true, budget_for(bytes, 91), &mut send).unwrap();
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(!sent.borrow()[0].contains("keeps failing"), "the one-hour-old failure is not told early: {sent:?}");
+        assert!(sent.borrow()[0].contains("getting big"));
+    }
+
+    #[test]
+    fn github_refusing_a_big_file_is_a_failing_backup_with_a_fixed_sentence() {
+        let (d, r, bytes) = sized_home("g");
+        let now = now_real();
+        let run = "FAILED: push refused: a file is too big for GitHub (its size limit): big/secret-name.bin";
+        fs::write(d.join("watch-history.jsonl"), format!("{}\n", json!({"at": now - 8 * H, "result": run, "commits": 0}))).unwrap();
+        let s = compute_sized(&d, Some(&r), now, true, budget_for(bytes, 10));
+        assert_eq!(s.state, "failing");
+        assert!(s.notify);
+        let reason = s.reason.unwrap();
+        assert!(reason.starts_with("GitHub refused a file because it is too big. It has not worked for"), "{reason}");
+        assert!(!reason.contains("secret-name"), "nothing from the watcher's words is copied");
+        // and a different failure is not mistaken for it
+        assert_eq!(failure_sentence("FAILED: push failed: remote hung up"), "Your backup keeps failing. Open Hestia to see why.");
+    }
+
+    #[test]
+    fn a_garbage_repository_is_unknown_and_has_no_repo() {
+        let d = fresh();
+        let r = d.join("junk");
+        fs::create_dir_all(r.join(".git/objects")).unwrap();
+        fs::write(r.join("tree.toml"), "").unwrap();
+        fs::write(r.join(".git/HEAD"), "\u{0}garbage").unwrap();
+        let s = compute_sized(&d, Some(&r), now_real(), true, 1 << 20);
+        assert_eq!((s.state, s.repo.is_none(), s.size_due), ("unknown", true, false));
+        let j: Value = serde_json::from_str(&report(&s, &d, 0, None)).unwrap();
+        assert!(j["repo"].is_null());
+    }
+
+    #[test]
+    fn the_report_carries_the_largest_files_without_changing_the_state() {
+        let (d, r, bytes) = sized_home("l");
+        let s = compute_sized(&d, Some(&r), now_real(), true, budget_for(bytes, 50));
+        let full = crate::reposize::measure_full(&r, budget_for(bytes, 50), &d);
+        let j: Value = serde_json::from_str(&report(&s, &d, 0, full)).unwrap();
+        assert_eq!(j["state"], "ok");
+        assert_eq!(j["repo"]["largest"][0]["path"], "big.bin");
+        assert_eq!(j["repo"]["largest"][0]["bytes"], 400_000);
+        assert_eq!(j["repo"]["budget_bytes"], budget_for(bytes, 50));
     }
 }

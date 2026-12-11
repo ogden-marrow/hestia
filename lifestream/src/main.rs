@@ -152,6 +152,17 @@ enum Cmd {
         #[arg(long)]
         notify: bool,
     },
+    /// How big is the private home repository against its space budget (`repo_budget_mb=` in the settings, default 1 GiB), and the
+    /// largest files in its history. One JSON line `{"repo":{bytes,budget_bytes,percent,largest}}` (`{"repo":null}` when unknown).
+    /// Read-only advice: nothing is rewritten or deleted. Contract in lifestream/README.md.
+    RepoSize {
+        /// the home repository (default: `home=` in the settings, else ~/Home)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// the data folder that holds hestia/ (default $XDG_DATA_HOME or ~/.local/share)
+        #[arg(long)]
+        share: Option<PathBuf>,
+    },
     /// What is NOT backed up and why, one JSON object per line, newest first, then a summary line (Computer > Backup). Read-only;
     /// reads the left-out lists only, never a file's contents. Contract in lifestream/README.md.
     LeftOut {
@@ -413,6 +424,7 @@ fn run() -> Result<()> {
         Cmd::Tree { tree, apply, r#move } => lifestream::tree::cmd_tree(tree, apply, r#move),
         Cmd::File { tree, out, manifest, apply, undo, batch } => lifestream::tree::cmd_file(tree, &stream_dir(out)?, manifest, apply, undo, batch),
         Cmd::BackupState { share, notify } => lifestream::backup::cmd(share, notify),
+        Cmd::RepoSize { repo, share } => lifestream::reposize::cmd(repo, share),
         Cmd::LeftOut { share, limit } => lifestream::leftout::cmd(share, limit),
         Cmd::Steam { cmd: SteamCmd::AddShortcut { name, exe, start_dir, launch_options, steam_dir, out } } => {
             lifestream::steam::cmd_add(&name, &exe, start_dir.as_deref(), launch_options.as_deref(), steam_dir.as_deref(), &stream_dir(out)?)
