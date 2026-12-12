@@ -290,6 +290,14 @@ mod tests {
     const SHELF: &str = "[Desktop Entry]\nType=Application\nName=Firefox\nComment=Browse the web\nExec=firefox %u\nIcon=firefox\nCategories=Network;WebBrowser;\n";
 
     #[test]
+    fn the_engines_answer_becomes_a_plain_sentence() {
+        assert_eq!(parse_added(r#"{"event":"added","name":"Fishton","appid":1,"game_id":"2","batch":"b"}"#).unwrap(), "Added Fishton to Steam. Open Steam to see it");
+        let e = parse_added(r#"{"event":"failed","kind":"refused","message":"Close Steam first, then add the game"}"#).unwrap_err();
+        assert!(e.ends_with("Close Steam first, then add the game") && crate::is_error(&e));
+        assert!(parse_added("").is_err());
+    }
+
+    #[test]
     fn a_desktop_entry_becomes_an_item_on_the_right_shelf() {
         let it = parse_entry("firefox.desktop", Path::new("/usr/share/applications/firefox.desktop"), SHELF).unwrap();
         assert_eq!((it.name.as_str(), it.group, it.game, it.source), ("Firefox", "Internet", false, Source::Native));
@@ -421,6 +429,15 @@ pub fn open(item: &Item, counts: &mut HashMap<String, u32>) -> Result<(), String
                 Err(_) => Err(format!("Couldn't open {}: is Steam installed?", item.name)),
             }
         }
+    }
+}
+
+/// The engine's one JSON line for `steam add-shortcut`: a plain sentence either way.
+pub fn parse_added(out: &str) -> Result<String, String> {
+    let v: serde_json::Value = out.lines().rev().find_map(|l| serde_json::from_str(l).ok()).ok_or("Couldn't add the game: Hestia got no answer")?;
+    match v["event"].as_str() {
+        Some("added") => Ok(format!("Added {} to Steam. Open Steam to see it", v["name"].as_str().unwrap_or("the game"))),
+        _ => Err(format!("Couldn't add the game: {}", v["message"].as_str().unwrap_or("Steam did not take it"))),
     }
 }
 
