@@ -91,7 +91,7 @@ pub fn button<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: String,
     row().key(key.to_string()).h(d.row_h()).px(d.pad()).center_y().radius(d.r(tok::radius::SM))
         .fill(if primary { d.accent_color() } else { rune::Color::TRANSPARENT })
         .border(1.0, if primary { d.accent_color() } else { t.card_border })
-        .on_press(press)
+        .on_press(press).label(label.clone())
         .child(text(label).font(style(d, type_::LABEL)).color(if primary { d.on_accent() } else { t.text }))
 }
 
@@ -99,21 +99,21 @@ pub fn button<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: String,
 pub fn danger_button<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: String, press: F) -> El {
     row().key(key.to_string()).h(d.row_h()).px(d.pad()).center_y().radius(d.r(tok::radius::SM))
         .fill(d.danger().alpha(0.14)).border(1.0, d.danger())
-        .on_press(press)
+        .on_press(press).label(label.clone())
         .child(text(label).font(style(d, type_::LABEL)).color(d.danger()))
 }
 
 /// The screen's one primary action: accent fill, the tall hit target.
 pub fn primary<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: &str, press: F) -> El {
     row().key(key.to_string()).h(crate::design::hit::PRIMARY).px(d.pad() + crate::design::space::XS).center_y().radius(d.r(tok::radius::SM))
-        .fill(d.accent_color()).on_press(press)
+        .fill(d.accent_color()).on_press(press).label(label)
         .child(text(label.to_string()).font(d.text(crate::design::Role::Body)).color(d.on_accent()))
 }
 
 /// A secondary action that stays out of the way: text only, no rule.
 pub fn quiet<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: &str, press: F) -> El {
     row().key(key.to_string()).h(crate::design::hit::PRIMARY).px(d.pad()).center_y().radius(d.r(tok::radius::SM))
-        .on_press(press)
+        .on_press(press).label(label)
         .child(text(label.to_string()).font(d.text(crate::design::Role::Body)).color(d.theme().text_secondary))
 }
 
@@ -124,7 +124,8 @@ pub fn action<F: Fn(&mut State) + 'static>(d: &Design, key: &str, label: &str, b
         .fill(if busy { t.control_track } else if primary { d.accent_color() } else { rune::Color::TRANSPARENT })
         .border(1.0, if busy { t.card_border } else if primary { d.accent_color() } else { t.card_border })
         .child(text(if busy { busy_label } else { label }.to_string()).font(style(d, type_::LABEL)).color(if busy { t.text_secondary } else if primary { d.on_accent() } else { t.text }));
-    if busy { b } else { b.on_press(press) }
+    let b = b.label(if busy { busy_label } else { label });
+    if busy { b.focusable(false) } else { b.on_press(press) }
 }
 
 /// An empty screen that says what it is for and what to do: a glyph, one line, one sentence, and up to three actions.
