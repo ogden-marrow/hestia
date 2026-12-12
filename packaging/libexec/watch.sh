@@ -202,6 +202,8 @@ creds=()
 gitnet() { timeout "${HESTIA_NET_TIMEOUT:-600}" git -C "$repo" "${creds[@]}" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@" 2>&1 >/dev/null; }
 netdie() { # what, output of the failed command, its exit status
   [ "$3" = 124 ] && die "$1 timed out: GitHub did not answer, will retry"
+  # GitHub refusing a file for its size (100 MB per file, or a push that is too large): a fixed phrase; no file name is kept (#229)
+  case "$2" in *"GH001"*|*"file size limit"*|*"Large files detected"*|*"exceeds maximum allowed size"*|*"pack exceeds"*) die "$1 refused: a file is too big for GitHub (its size limit)" ;; esac
   case "$2" in *"Could not resolve"*|*"unable to access"*|*"Connection"*|*"Network is unreachable"*) die "offline: $1 could not reach GitHub, will retry" ;; esac
   die "$1 failed: $(first "$2")"
 }

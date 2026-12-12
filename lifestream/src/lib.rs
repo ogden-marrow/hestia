@@ -19,6 +19,7 @@ pub mod leftout;
 pub mod machine;
 pub mod models;
 pub mod query;
+pub mod reposize;
 pub mod rules;
 pub mod secrets;
 pub mod semantic;
