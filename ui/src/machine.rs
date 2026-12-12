@@ -292,6 +292,14 @@ pub fn panels(s: &State) -> Vec<El> {
             .child(super::questions::button(&d, "m-refresh", "Refresh".into(), false, |s: &mut State| s.reload_machine()))
             .child(super::questions::action(&d, "m-capture", "Back up now", "Backing up…", s.mach.iter().any(|c| c.drift() > 0), s.jobs.running("capture"), |s: &mut State| s.capture_now())))
         .children(s.restore_check.as_ref().map(|(line, bad)| text(line.clone()).font(style(&d, type_::LABEL)).color(if *bad { d.danger() } else { t.text_secondary }).px(d.item_px()).wrap_anywhere().shrink()))
+        .children(s.repo_size.as_ref().filter(|_| !on_out).map(|r| text(crate::backup::size_line(r)).font(style(&d, type_::LABEL)).color(if r.percent >= 80 { d.danger() } else { t.text_secondary }).px(d.item_px()).wrap_anywhere().shrink()))
+        .children(s.repo_size.as_ref().filter(|r| !on_out && r.percent >= 80).map(|r| {
+            let mut big = col().w_full().gap(2.0).px(d.item_px()).child(text("The biggest files in it:".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary));
+            for (path, bytes) in r.largest.iter().take(5) {
+                big = big.child(text(format!("~/{path}  ·  {}", lifestream::human(*bytes))).font(style(&d, type_::MONO_CAPTION)).color(t.text).wrap_anywhere().shrink());
+            }
+            big
+        }))
         .child(text(if s.msg.is_empty() { "How this computer differs from your last backup. Back up now to save the current state; Saves shows what changed.".to_string() } else { s.msg.clone() })
             .font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).wrap_anywhere().shrink())
     ;
