@@ -53,6 +53,25 @@ fn cover(s: &State, it: &Item, i: usize) -> El {
         .child(text(it.name.clone()).font(style(&d, type_::LABEL)).color(t.text).truncate())
 }
 
+/// "Add a game…": a non-Steam program into Steam's library. Steam must be closed; the engine says so if it is not.
+fn add_game(s: &State) -> El {
+    let d = s.design;
+    let t = d.theme();
+    if !s.add_open {
+        return row().child(super::questions::quiet(&d, "add-game", "Add a game…", |s: &mut State| s.add_open = true));
+    }
+    col().w_full().padding(d.pad()).gap(d.gap()).tile(&d)
+        .child(text("Add a game to Steam".to_string()).font(style(&d, type_::TITLE)).color(t.text))
+        .child(text("Name".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary))
+        .child(super::field(&d, "add-name", &s.add_name, "What Steam should call it", |s: &mut State| &mut s.add_name))
+        .child(text("Program".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary))
+        .child(super::field(&d, "add-exe", &s.add_exe, "Full path, like /home/you/Games/game.sh", |s: &mut State| &mut s.add_exe))
+        .child(text("Close Steam first; Hestia never closes it for you. You can undo this from What happened.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink())
+        .child(row().gap(d.gap())
+            .child(super::questions::action(&d, "add-go", "Add to Steam", "Adding…", true, s.jobs.running("steam-add"), |s: &mut State| s.add_game()))
+            .child(super::questions::button(&d, "add-cancel", "Cancel".into(), false, |s: &mut State| s.add_open = false)))
+}
+
 pub fn panel(s: &State) -> El {
     let d = s.design;
     let t = d.theme();
@@ -73,6 +92,7 @@ pub fn panel(s: &State) -> El {
             .child(text(format!("{} installed: {} and {}.", s.library.len(), today_count(s.library.len() - games, "app", "apps"), today_count(games, "game", "games"))).font(style(&d, type_::LABEL)).color(t.text_secondary))
             .child(super::field(&d, "app-search", &s.app_q, "Find an app or game", |s: &mut State| &mut s.app_q))
             .child(controls)
+            .child(add_game(s))
             .child(col().w_full().scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0).child(shelf));
     }
     // cards that wrap: one column when narrow, as many as fit when wide
@@ -104,5 +124,6 @@ pub fn panel(s: &State) -> El {
         .child(text(format!("{} installed: {} and {}.", s.library.len(), today_count(s.library.len() - games, "app", "apps"), today_count(games, "game", "games"))).font(style(&d, type_::LABEL)).color(t.text_secondary))
         .child(super::field(&d, "app-search", &s.app_q, "Find an app or game", |s: &mut State| &mut s.app_q))
         .child(controls)
+        .child(add_game(s))
         .child(col().w_full().scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0).child(list))
 }
