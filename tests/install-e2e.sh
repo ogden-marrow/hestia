@@ -22,6 +22,8 @@ git config --global user.email t@t.t; git config --global user.name t; git confi
 # 1. install onto a computer that has never seen Hestia
 bash "$here/install.sh" >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; fail "install.sh failed"; }
 for b in hestia hestia-tray lifestream; do [ -x "$PREFIX/bin/$b" ] || fail "$b was not installed"; done
+# Quit from the menu bar must stay quit: systemd restarts the tray only after a failure, never after a clean exit
+grep -q "^Restart=on-failure$" "$here/packaging/systemd/hestia-tray.service" || fail "hestia-tray.service must restart on failure only, so Quit stays quit"
 "$PREFIX/bin/lifestream" --version >/dev/null || fail "lifestream does not run"
 for f in watch.sh capture.sh left-out.sh bootstrap.sh rehearse.sh restore-rules.sh dconf-filter.sh capture-paths.default; do [ -e "$PREFIX/libexec/hestia/$f" ] || fail "libexec/$f missing"; done
 for f in watch.sh capture.sh bootstrap.sh rehearse.sh dconf-filter.sh; do [ -x "$PREFIX/libexec/hestia/$f" ] || fail "$f is not executable"; done
