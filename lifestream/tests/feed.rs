@@ -140,6 +140,13 @@ fn since_and_limit_narrow_the_feed() {
 }
 
 #[test]
+fn a_since_ending_in_a_non_ascii_character_is_an_error_not_a_crash() {
+    for s in ["5ü", "ü", "7日"] {
+        assert!(lifestream::feed::parse_since(s, Utc::now()).is_err(), "{s:?}");
+    }
+}
+
+#[test]
 fn malformed_and_tampered_lines_are_skipped_not_fatal() {
     let b = scratch("bad");
     let good = json!({"batch": ago(60), "id": "g", "from": "~/Downloads/g.pdf", "to": "~/Documents/g.pdf", "actor": "you", "reason": "you answered: Taxes"});
