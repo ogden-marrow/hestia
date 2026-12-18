@@ -64,7 +64,8 @@ pub fn parse_since(s: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
         return Ok(t.with_timezone(&Utc));
     }
     let bad = || format!("not a time: {s} (use 30m, 2h, 7d or a timestamp like 2026-11-18T09:00:00Z)");
-    let (n, unit) = s.split_at(s.len().saturating_sub(1));
+    // split before the last character, not the last byte: `5ü` is an error, not a crash
+    let (n, unit) = s.split_at(s.char_indices().next_back().map_or(0, |(i, _)| i));
     let n: i64 = n.parse().ok().filter(|n| (0..=100_000).contains(n)).with_context(bad)?;
     let d = match unit {
         "s" => Duration::seconds(n),
