@@ -15,7 +15,7 @@ cp "$out/hestia-linux-x86_64.tar.gz" "$T/bad.tgz"; printf 'x' >> "$T/bad.tgz"
 
 # the tarball: what a person who downloads it gets
 mkdir "$T/x"; tar -xzf "$out/hestia-linux-x86_64.tar.gz" -C "$T/x"; pkg="$T/x/hestia-linux-x86_64"
-for f in bin/hestia bin/hestia-tray bin/lifestream install.sh uninstall.sh LICENSE THIRD_PARTY.md README.md packaging/libexec/watch.sh packaging/systemd/hestia-watch.timer; do [ -e "$pkg/$f" ] || fail "the tarball lacks $f"; done
+for f in bin/hestia bin/hestia-tray bin/lifestream install.sh uninstall.sh LICENSE THIRD_PARTY.md README.md packaging/libexec/watch.sh packaging/systemd/hestia-watch.timer packaging/file-types.toml; do [ -e "$pkg/$f" ] || fail "the tarball lacks $f"; done
 for b in hestia hestia-tray lifestream; do [ -x "$pkg/bin/$b" ] || fail "bin/$b is not executable"; done
 find "$pkg" -type f \( -name '*.rs' -o -name Cargo.toml \) | grep -q . && fail "the tarball carries source it does not need"
 
@@ -52,7 +52,7 @@ for f in usr/bin/hestia usr/bin/hestia-tray usr/bin/lifestream usr/share/applica
 dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/applications/app.hestia.Hestia.desktop | grep -q '@HOME@' && fail "the .deb's desktop entry has an unfilled placeholder"
 dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/applications/app.hestia.Hestia.desktop | grep -q '^Icon=app.hestia.Hestia$' || fail "the .deb's desktop entry has the wrong icon"
 # the .deb carries the background watcher and a way to turn it on: hestia-setup, the same script install.sh runs
-for f in usr/libexec/hestia/watch.sh usr/libexec/hestia/setup-user.sh usr/libexec/hestia/systemd/hestia-watch.timer usr/libexec/hestia/systemd/hestia-watch.service usr/libexec/hestia/rehearse.sh usr/libexec/hestia/restore-rules.sh usr/libexec/hestia/systemd/hestia-rehearse.timer usr/libexec/hestia/systemd/hestia-rehearse.service usr/bin/hestia-setup; do echo "$list" | grep -q "$f" || fail "the .deb lacks $f"; done
+for f in usr/libexec/hestia/watch.sh usr/libexec/hestia/setup-user.sh usr/libexec/hestia/systemd/hestia-watch.timer usr/libexec/hestia/systemd/hestia-watch.service usr/libexec/hestia/rehearse.sh usr/libexec/hestia/restore-rules.sh usr/libexec/hestia/file-types.toml usr/libexec/hestia/systemd/hestia-rehearse.timer usr/libexec/hestia/systemd/hestia-rehearse.service usr/bin/hestia-setup; do echo "$list" | grep -q "$f" || fail "the .deb lacks $f"; done
 echo "$list" | grep -q 'usr/bin/hestia-setup -> ../libexec/hestia/setup-user.sh' || fail "hestia-setup is not a link to the setup script"
 dpkg-deb --info "$deb" postinst | grep -q 'hestia-setup' || fail "the .deb does not tell the person to run hestia-setup"
 # and it WORKS: unpack the .deb into a scratch root and run hestia-setup from there as a new person with an empty home
