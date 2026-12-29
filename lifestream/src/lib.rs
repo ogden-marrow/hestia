@@ -409,9 +409,16 @@ pub fn cmd_scan(
 ) -> Result<()> {
     let home = home()?;
     let out = out.unwrap_or_else(|| home.join(".local/share/lifestream/stream"));
+    // A folder this computer does not have (no Videos, say) must not stop the scan of the others: the schedule names the
+    // same folders on every computer. It is left out of the merge, so what the stream knows from it stays as it is.
+    let (there, absent): (Vec<&PathBuf>, Vec<&PathBuf>) = roots.iter().partition(|r| !matches!(fs::metadata(r), Err(e) if e.kind() == std::io::ErrorKind::NotFound));
     let mut canon = Vec::new();
-    for r in &roots {
+    // with none of them there, the first one is the error (a mistyped folder is still refused)
+    for r in if there.is_empty() { &absent } else { &there } {
         canon.push(fs::canonicalize(r).with_context(|| format!("root {}", r.display()))?);
+    }
+    for r in &absent {
+        eprintln!("skipped: {} does not exist", r.display());
     }
     for r in &canon {
         if out.starts_with(r) {
@@ -826,6 +833,29 @@ mod tests {
         for n in [".env.example", "id_ed25519.pub", "MainGitKey.pub", "monkey.png", "keynote.txt", "notes.md", "turkey", "id_dsa.pub", "history.md", "vpn.conf"] {
             assert!(!looks_secret(n), "{n} should be fine");
         }
+    }
+
+    #[test]
+    fn a_folder_this_computer_does_not_have_does_not_stop_the_scan() {
+        let d = std::env::temp_dir().join(format!("ls-scan-absent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (docs, videos, out) = (d.join("docs"), d.join("videos"), d.join("stream"));
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(&videos).unwrap();
+        fs::write(docs.join("a.txt"), "one").unwrap();
+        fs::write(videos.join("b.txt"), "two").unwrap();
+        let manifest = d.join("rules.toml");
+        fs::write(&manifest, "").unwrap();
+        let scan = |roots: &[&PathBuf]| cmd_scan(roots.iter().map(|r| (*r).clone()).collect(), Some(out.clone()), None, Some(manifest.clone()), false);
+        scan(&[&docs, &videos]).unwrap();
+        fs::remove_dir_all(&videos).unwrap();
+        fs::write(docs.join("c.txt"), "three").unwrap();
+        scan(&[&docs, &videos]).unwrap();
+        let recs = load_all(&out).unwrap();
+        assert_eq!(recs.len(), 3, "the folder that is there was scanned");
+        assert!(recs.iter().all(|r| r.status != "gone" && !r.sources.is_empty()), "what was known from the absent folder stays");
+        assert!(scan(&[&videos]).is_err(), "with no folder to scan at all it is still an error");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

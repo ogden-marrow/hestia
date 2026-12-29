@@ -158,7 +158,8 @@ commit_all() {
   # below. Only the index is reset, never the files themselves (#253).
   g reset -q -- "$rel" machines
   # the first capture of a computer is one commit; after that, one per kind of change
-  if [ -z "$(git -C "$repo" ls-files -- "$rel" | head -1)" ]; then
+  # MACHINE.txt is what every capture writes: the folder itself already holds a note from when the repository was created
+  if [ -z "$(git -C "$repo" ls-files -- "$rel/MACHINE.txt")" ]; then
     g add -A -- "$rel"
     if has_staged "$rel"; then
       g commit -q -m "machine: first capture of this computer" -m "Captured automatically when the computer was quiet." -- "$rel"; made=$((made+1))

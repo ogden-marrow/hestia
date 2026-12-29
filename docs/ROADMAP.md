@@ -14,7 +14,7 @@ Your whole computer as code in a private git repository: settings, programs, app
 | Safety | Three red-team rounds done; every high finding fixed with a test that fails on the old code. Open: residual risks listed in `THREAT_MODEL.md` (T2, T20, T21). |
 | Organising | Classifier and file mover with journal and undo; folder move, new folder and undo in the engine; folder tree in the app with rename, move, make folder, undo, and drop files onto folders. |
 | App shape | Stream / Library / Computer / Settings, header backup chip, applications and games list with real icons and Steam covers, History as saved changes, plain-language copy, one button style. Latest critic round: panes score 4.5 to 7.5 out of 10. None is first-party quality yet. |
-| Install | Tested hostile in CI and in a rehearsal of the release script. Not tested on a clean OS image. Sign-in works against a stub; the real flow needs the project's GitHub OAuth App Client ID. |
+| Install | Tested hostile in CI, in a rehearsal of the release script and end to end on a clean OS image (container with a real systemd). Not tested in a real GNOME session. Sign-in works against a stub; the real flow needs the project's GitHub OAuth App Client ID. |
 | Release | Nothing published. Needs the owner's explicit go. |
 
 ## Principles for choosing work

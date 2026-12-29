@@ -40,6 +40,9 @@ jobs:
         run: bash tests/auto-update.sh
       - name: A clean computer, end to end (install, capture, restore dry-run, uninstall)
         run: bash tests/install-e2e.sh
+      - name: A clean operating system, end to end (container with a real systemd; install, create the home repository, scan, watcher commits and pushes)
+        timeout-minutes: 10
+        run: bash tests/container-e2e.sh
       - name: Uninstall and install-path safety
         run: bash tests/uninstall.sh
       - name: Desktop settings are captured by allowlist
@@ -100,4 +103,4 @@ jobs:
       - name: shellcheck (warnings fail)
         run: |
           command -v shellcheck >/dev/null || { sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y shellcheck; }
-          shellcheck -x -S warning install.sh uninstall.sh packaging/libexec/*.sh packaging/build-release.sh tests/*.sh
+          shellcheck -x -S warning install.sh uninstall.sh packaging/libexec/*.sh packaging/build-release.sh tests/*.sh tests/container/*.sh
