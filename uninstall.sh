@@ -12,9 +12,9 @@ unit="$HOME/.config/systemd/user"
 
 systemctl --user disable --now hestia-models.socket 2>/dev/null
 systemctl --user stop hestia-models-proxy.service hestia-models.service 2>/dev/null   # Hestia's own model runtime only, never the system Ollama
-systemctl --user disable --now hestia-tray.service lifestream-nightly.timer lifestream-morning.timer hestia-watch.timer hestia-rehearse.timer 2>/dev/null
-systemctl --user stop lifestream-nightly.service lifestream-morning.service hestia-watch.service hestia-rehearse.service 2>/dev/null
-for u in hestia-models.socket hestia-models-proxy.service hestia-models.service hestia-tray.service hestia-watch.service hestia-watch.timer lifestream-nightly.service lifestream-nightly.timer lifestream-morning.service lifestream-morning.timer hestia-rehearse.service hestia-rehearse.timer; do
+systemctl --user disable --now hestia-tray.service lifestream-nightly.timer lifestream-morning.timer hestia-watch.timer hestia-rehearse.timer hestia-update.timer 2>/dev/null
+systemctl --user stop lifestream-nightly.service lifestream-morning.service hestia-watch.service hestia-rehearse.service hestia-update.service 2>/dev/null
+for u in hestia-models.socket hestia-models-proxy.service hestia-models.service hestia-tray.service hestia-watch.service hestia-watch.timer lifestream-nightly.service lifestream-nightly.timer lifestream-morning.service lifestream-morning.timer hestia-rehearse.service hestia-rehearse.timer hestia-update.service hestia-update.timer; do
   rm -rf "${unit:?}/$u" "${unit:?}/$u.d"
 done
 systemctl --user daemon-reload
@@ -25,7 +25,7 @@ rm -rf "$prefix/libexec/hestia"
 # every build folder (the installed one and the one kept for rollback) and what install.sh recorded about them; only
 # Hestia's own install folder, never anything the person made
 rm -rf "$prefix/lib/hestia"
-rm -f "$share/hestia/install.json" "$share/hestia/update.log"
+rm -f "$share/hestia/install.json" "$share/hestia/update.log" "$share/hestia/auto-update.json" "$share/hestia/auto-updates.jsonl"
 rm -f "$share/applications/app.hestia.Hestia.desktop" "$share/metainfo/app.hestia.Hestia.metainfo.xml"
 rm -f "$share"/icons/hicolor/*/apps/app.hestia.Hestia*.{svg,png}
 gtk-update-icon-cache -q -f -t "$share/icons/hicolor" 2>/dev/null
