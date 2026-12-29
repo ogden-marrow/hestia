@@ -76,9 +76,16 @@ pub fn feed() -> Vec<crate::feedview::Row> {
     use chrono::{Duration, Local};
     let now = Local::now();
     let row = |ago: i64, kind: &str, actor: &str, summary: &str, reason: &str, count: usize, undo: bool| Row {
-        id: format!("e{ago}"), at: now - Duration::minutes(ago), kind: kind.into(), actor: actor.into(), summary: summary.into(), reason: reason.into(), count, undoable: undo, batch: undo.then(|| format!("b{ago}")),
+        id: format!("e{ago}"), at: now - Duration::minutes(ago), kind: kind.into(), actor: actor.into(), summary: summary.into(), reason: reason.into(), count, undoable: undo, batch: undo.then(|| format!("b{ago}")), doc: None, cursor: String::new(),
+    };
+    let doc = |ago: i64, name: &str, reason: &str, size: u64, exists: bool| Row {
+        id: format!("doc:{name}"), at: now - Duration::minutes(ago), kind: "document".into(), actor: "none".into(), summary: name.into(), reason: reason.into(), count: 1, undoable: false, batch: None,
+        doc: Some(crate::feedview::Doc { path: format!("Downloads/{name}"), name: name.into(), size, filed: None, exists }), cursor: String::new(),
     };
     vec![
+        doc(3, "lease-renewal.pdf", "arrived in Downloads", 48_213, true),
+        doc(9, "boarding-pass.pdf", "filed into Documents/Travel", 120_400, true),
+        doc(40, "old-draft.docx", "no longer there", 9_800, false),
         row(12, "backup_saved", "watcher", "Saved 2 changes from this computer", "Settings of Terminal and Desktop changed.", 2, false),
         row(95, "filed", "hestia_rule", "Filed 3 screenshots to Pictures/Screenshots", "Matched your rule: Screenshots go to Pictures/Screenshots.", 3, true),
         row(160, "filed", "model", "Filed lease-renewal.pdf to Documents/Housing", "Both on-device models agreed it is a housing document.", 1, true),
