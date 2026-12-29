@@ -313,6 +313,14 @@ pub fn panels(s: &State) -> Vec<El> {
     }
     let middle = middle
         .children(s.restore_check.as_ref().map(|(line, bad)| text(line.clone()).font(style(&d, type_::LABEL)).color(if *bad { d.danger() } else { t.text_secondary }).px(d.item_px()).wrap_anywhere().shrink()))
+        .children(s.repo_size.as_ref().filter(|_| !on_out).map(|r| text(crate::backup::size_line(r)).font(style(&d, type_::LABEL)).color(if r.percent >= 80 { d.danger() } else { t.text_secondary }).px(d.item_px()).wrap_anywhere().shrink()))
+        .children(s.repo_size.as_ref().filter(|r| !on_out && r.percent >= 80).map(|r| {
+            let mut big = col().w_full().gap(2.0).px(d.item_px()).child(text("The biggest files in it:".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary));
+            for (path, bytes) in r.largest.iter().take(5) {
+                big = big.child(text(format!("~/{path}  ·  {}", lifestream::human(*bytes))).font(style(&d, type_::MONO_CAPTION)).color(t.text).wrap_anywhere().shrink());
+            }
+            big
+        }))
         .child(text(says).font(style(&d, type_::LABEL)).color(t.text_secondary).px(d.item_px()).wrap_anywhere().shrink());
 
     let mut body = col().w_full().shrink().min_w(0.0).gap(d.pad()).px(d.item_px());

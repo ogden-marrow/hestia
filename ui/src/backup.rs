@@ -84,6 +84,18 @@ pub fn uncovered() -> Vec<lifestream::coverage::Item> {
     lifestream::coverage::scan(&lifestream::coverage::Where::this_computer(home)).items
 }
 
+/// How full the backup repository is (read-only; None without a home repository).
+pub fn repo_size(repo_dir: &Path) -> Option<lifestream::reposize::RepoSize> {
+    if !lifestream::home::is_home(repo_dir) { return None }
+    let dir = lifestream::backup::dir_of(None).ok()?;
+    lifestream::reposize::measure_full(repo_dir, lifestream::reposize::budget_bytes(), &dir)
+}
+
+/// "Backup size: 41% of 1.0 GB": calm until 80%, then the sentence turns firm and the biggest files are named.
+pub fn size_line(r: &lifestream::reposize::RepoSize) -> String {
+    format!("Backup size: {}% of {}", r.percent, lifestream::human(r.budget_bytes))
+}
+
 /// The groups, in the order a person reads them; a reason this build does not know goes last under its own words.
 pub const GROUPS: [(&str, &[&str]); 5] = [
     ("Too large", &["too_large"]),
@@ -126,6 +138,12 @@ pub fn current(repo_dir: &Path) -> (Verdict, Option<(String, bool)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_size_line_is_a_plain_percentage_of_the_budget() {
+        let r = lifestream::reposize::RepoSize { bytes: 410 << 20, budget_bytes: 1 << 30, percent: 40, largest: vec![] };
+        assert_eq!(size_line(&r), format!("Backup size: 40% of {}", lifestream::human(1 << 30)));
+    }
 
     fn engine(state: &'static str, reason: Option<&str>, last_ok: Option<i64>) -> Engine {
         Engine { state, since: None, reason: reason.map(String::from), failing_runs: 0, last_ok, notify: false, rehearsal: lifestream::backup::Rehearsal { at: None, result: "never", age_days: None } }
