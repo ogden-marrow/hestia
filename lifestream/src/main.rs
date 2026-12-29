@@ -304,6 +304,11 @@ enum UpdateCmd {
     Apply,
     /// Go back to the build that was installed before the last update
     Rollback,
+    /// Automatic updates (off unless you turn them on): status, on, off, and run (what hestia-update.timer calls)
+    Auto {
+        #[command(subcommand)]
+        what: AutoCmd,
+    },
     /// Make DIR (a folder under PREFIX/lib/hestia/builds) the installed build. Run by install.sh --activate.
     #[command(hide = true)]
     Switch {
@@ -311,6 +316,18 @@ enum UpdateCmd {
         prefix: PathBuf,
         dir: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum AutoCmd {
+    /// One JSON line: enabled, last_check, last_result, last_updated, reason
+    Status,
+    /// Turn automatic updates on (writes auto_update=on in the settings file)
+    On,
+    /// Turn automatic updates off
+    Off,
+    /// Update now if automatic updates are on and everything allows it; does nothing while off
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -478,6 +495,17 @@ fn run() -> Result<()> {
                 }
                 UpdateCmd::Apply => lifestream::update::apply(&mut out),
                 UpdateCmd::Rollback => lifestream::update::rollback(&mut out),
+                UpdateCmd::Auto { what } => {
+                    use lifestream::autoupdate;
+                    match what {
+                        AutoCmd::Status | AutoCmd::Run => {}
+                        AutoCmd::On => autoupdate::set(true)?,
+                        AutoCmd::Off => autoupdate::set(false)?,
+                    }
+                    let ok = !matches!(what, AutoCmd::Run) || autoupdate::run(&mut out);
+                    println!("{}", autoupdate::status());
+                    ok
+                }
                 UpdateCmd::Switch { prefix, dir } => {
                     lifestream::update::switch(&prefix, &dir)?;
                     true

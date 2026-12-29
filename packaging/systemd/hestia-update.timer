@@ -1,0 +1,12 @@
+[Unit]
+Description=Hestia: look for a new version once a day (does nothing unless automatic updates are on)
+
+[Timer]
+OnCalendar=daily
+# a day missed while the computer was off runs soon after it is next on
+Persistent=true
+RandomizedDelaySec=4h
+AccuracySec=1h
+
+[Install]
+WantedBy=timers.target

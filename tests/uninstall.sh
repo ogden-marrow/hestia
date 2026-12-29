@@ -30,6 +30,7 @@ lay() { # put down what an install leaves, plus things that are the person's own
   echo "scheme=dark" > "$HOME/.config/hestia/settings"; echo "mine" > "$HOME/Home/notes.txt"
   touch "$HOME/.config/systemd/user/hestia-watch.timer" "$HOME/.config/systemd/user/hestia-watch.timer.d/hestia.conf" "$HOME/.config/systemd/user/hestia-rehearse.timer" "$HOME/.config/systemd/user/hestia-rehearse.service"
   touch "$HOME/.config/systemd/user/hestia-models.service" "$HOME/.config/systemd/user/hestia-models.socket" "$HOME/.config/systemd/user/hestia-models-proxy.service"
+  touch "$HOME/.config/systemd/user/hestia-update.service" "$HOME/.config/systemd/user/hestia-update.timer"; echo "{}" > "$HOME/.local/share/hestia/auto-update.json"; echo "{}" > "$HOME/.local/share/hestia/auto-updates.jsonl"
 }
 
 lay; : > "$T/calls.log"
@@ -38,6 +39,9 @@ bash "$here/uninstall.sh" >/dev/null
 [ ! -e "$HOME/.config/systemd/user/hestia-watch.timer" ] && [ ! -e "$HOME/.config/systemd/user/hestia-watch.timer.d" ] || fail "units and overrides were not removed"
 [ ! -e "$HOME/.config/systemd/user/hestia-rehearse.timer" ] && [ ! -e "$HOME/.config/systemd/user/hestia-rehearse.service" ] || fail "the restore rehearsal timer was not removed"
 grep -q "disable --now .*hestia-rehearse.timer" "$T/calls.log" || fail "the restore rehearsal timer was not stopped"
+[ ! -e "$HOME/.config/systemd/user/hestia-update.service" ] && [ ! -e "$HOME/.config/systemd/user/hestia-update.timer" ] || fail "the automatic update units were not removed"
+grep -q "disable --now .*hestia-update.timer" "$T/calls.log" || fail "the automatic update timer was not stopped"
+[ ! -e "$HOME/.local/share/hestia/auto-update.json" ] && [ ! -e "$HOME/.local/share/hestia/auto-updates.jsonl" ] || fail "what automatic updates recorded survived an uninstall"
 for u in hestia-models.service hestia-models.socket hestia-models-proxy.service; do [ ! -e "$HOME/.config/systemd/user/$u" ] || fail "$u was not removed"; done
 grep -q "disable --now hestia-models.socket" "$T/calls.log" || fail "the models socket was not stopped"
 grep -q "stop hestia-models-proxy.service hestia-models.service" "$T/calls.log" || fail "Hestia's model runtime was not stopped"
