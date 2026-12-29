@@ -320,7 +320,7 @@ struct Target {
     vdf: PathBuf,
 }
 
-const STEAM_ROOTS: [&str; 5] = [".local/share/Steam", ".steam/steam", "snap/steam/common/.local/share/Steam", "snap/steam/common/.steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"];
+pub(crate) const STEAM_ROOTS: [&str; 5] = [".local/share/Steam", ".steam/steam", "snap/steam/common/.local/share/Steam", "snap/steam/common/.steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"];
 
 fn locate(home: &Path, steam_dir: Option<&Path>) -> Result<Target> {
     let mut roots: Vec<PathBuf> = Vec::new();

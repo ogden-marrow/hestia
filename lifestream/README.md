@@ -246,6 +246,78 @@ Rules: add-only; refused while Steam runs; a copy of the old file goes to `confi
 
 Undo is the one existing path: `lifestream file --undo --batch BATCH`. For a Steam batch it restores the saved copy only if the file is byte-identical to what Hestia wrote, and never while Steam runs; otherwise `restored` is 0 and `skipped` holds a plain sentence (path `Steam`). The feed shows the add as `kind: "steam_added"`, summary `Added NAME to Steam`, `undoable` true until undone, `batch` as above, no paths; the undo as `kind: "undone"`, `Took NAME back out of Steam`.
 
+## Uninstalling an application (`lifestream app`)
+
+The one place Hestia removes something (#334): only when the person asks, only after showing exactly what will go.
+
+```
+lifestream app plan ID [--full]                       # read-only, one JSON line
+lifestream app remove ID --plan DIGEST [--full]       # one JSON event per line; exit 1 with `failed`
+lifestream app empty-trash --batch ID                 # "empty now", for what one uninstall put in the Trash
+```
+
+`ID` is the id Applications lists: a desktop entry's file name (`org.gnome.Maps.desktop`), `steam:APPID` or `steam-shortcut:APPID`. `--full` is "also remove its settings, data and cache", off by default. `remove` plans again with the same `ID` and `--full` and refuses (`changed`) unless the new plan's digest is `DIGEST`, so pass the `--full` you planned with.
+
+### The plan
+
+Keys, in order:
+
+| key | meaning |
+|---|---|
+| `id`, `name`, `full` | what was asked |
+| `source` | `apt`, `snap`, `flatpak`, `steam`, `steam_shortcut`, `local_entry`, `unknown` |
+| `removable` | `false`: show `refusal`, offer no Uninstall |
+| `refusal` | one plain sentence, or `null` |
+| `target` | apt package, snap name, flatpak application id or Steam app id; `null` if unknown |
+| `action` | `apt_remove`, `apt_purge`, `snap_remove`, `flatpak_uninstall`, `steam_handover`, `trash_launcher`, `none` |
+| `packages` | `[{"name","version"}]`: every package that would be removed (on an apt refusal, what apt said it would take) |
+| `data` | the folders, below |
+| `launcher` | `local_entry`: the launcher file that goes to the Trash (`~/...`) |
+| `handover` | `steam`: `steam://uninstall/APPID` |
+| `asks_password` | the system will show its own password prompt (apt and snap through pkexec; a system flatpak through polkit) |
+| `reinstall` | how to get it back (`sudo apt install gimp`, `flatpak install --user flathub org.x.App`, ...) |
+| `warnings` | plain sentences to show before confirming |
+| `digest` | SHA-256 of everything that decides what happens (not folder sizes); `""` when not removable |
+
+Each folder in `data`:
+
+```json
+{"path":"~/.config/org.example.Paint","kind":"config","bytes":4096,"size_complete":true,"ticked":true,"fate":"keep","why":"the app's own folder","saves":false}
+```
+
+`kind` is `config`, `data`, `cache`, `state` or `sandbox` (flatpak's `~/.var/app/ID`, snap's `~/snap/NAME`). `ticked`: the `--full` choice removes it (there is no way to remove an unticked one). `fate` is what THIS plan does: `keep` (always without `--full`), `trash` (restorable) or `delete` (a `~/.cache` folder). `saves`: saved games were seen in it. `size_complete:false` means `bytes` is a lower bound.
+
+### Sources
+
+| source | how it is known | what `remove` runs |
+|---|---|---|
+| `apt` | a menu entry in `/usr/share/applications` that exactly one package owns (`dpkg -S`) | `pkexec /usr/bin/apt-get -o APT::Get::AutomaticRemove=false ... remove\|purge -y NAMES` (`purge` with `--full`). NAMES are the app and the dependencies it leaves unused, never ones that were unused already; the same names are simulated first and must be exactly what apt would take |
+| `snap` | an entry snapd wrote | `pkexec /usr/bin/snap remove [--purge] NAME`. snapd deletes `~/snap/NAME` with the program, so Hestia sets it aside (`~/snap/.NAME.hestia-kept`) and puts it back; with `--full` it then goes to the Trash |
+| `flatpak` | an entry flatpak exported | `flatpak uninstall --user\|--system -y --noninteractive ID`; flatpak keeps `~/.var/app/ID`, `--full` moves it to the Trash (never `--delete-data`) |
+| `steam` | `steam:APPID`, or a launcher for an installed game | `gio open steam://uninstall/APPID`: Steam confirms and removes; Hestia touches no game file |
+| `steam_shortcut` | a non-Steam game | refused: Steam deletes its Proton folder, saves included |
+| `local_entry` | a launcher in `~/.local/share/applications` | only the launcher is moved to the Trash; the program stays; its folders are listed, none ticked |
+| `unknown` | anything else | refused |
+
+apt is refused when anything beyond the app and its unused dependencies would go or be installed, when apt's answer cannot be read line for line, and for anything Essential, Protected or of priority required or important, the desktop, the display stack, the kernel, the package managers or Hestia. System snaps (the daemon, the store, bases and shared runtimes) and Hestia itself are refused.
+
+### Which folders are ticked
+
+A folder is ticked only when it is certainly this app's: the flatpak or snap folder of the application; or, for apt, a folder in `~/.config`, `~/.local/share`, `~/.cache` or `~/.local/state` named exactly the reverse-DNS id of the menu entry, or exactly the package when that is also the entry's or the program's name. Never ticked: a name another installed application could mean; a link, or anything reached through one; a folder many programs share; one of the person's own folders (from `user-dirs.dirs`), or a folder holding files in a `Documents`, `Pictures`, ... folder of its own; installed games (`steamapps`), a git project, the home repository, another disk, or a folder too big to look through. Nothing outside the home folder is touched.
+
+### Events
+
+```json
+{"event":"removing","name":"Paint","asks_password":true}
+{"event":"removed","name":"Paint","batch":"2027-01-15T08:00:00.000000005Z","trashed":[{"path":"~/.config/org.example.Paint","bytes":4096}],"deleted":[{"path":"~/.cache/paint","bytes":10}],"kept":[],"problems":[],"reinstall":"sudo apt install paint"}
+{"event":"handover","name":"Fishton","url":"steam://uninstall/42","batch":"..."}
+{"event":"failed","kind":"changed","message":"What would be removed has changed since you looked, so nothing was removed. Look at the list again"}
+```
+
+`failed.kind`: `refused`, `changed` (plan again), `cancelled` (the password prompt was closed), `other`. `removed.problems` are plain sentences about folders that could not be handled after the program was already removed. `empty-trash` answers `{"event":"emptied","count":2,"skipped":[{"path","why"}]}` and deletes only the Trash items that uninstall made, each only while its `.trashinfo` still names the same place and time.
+
+Each uninstall is one line in `<stream>/apps.jsonl` and one feed item (`app_removed`, or `app_uninstall_asked` for Steam) whose `reason` says how to get it back.
+
 ## The feed: what happened and who decided (`lifestream feed`)
 
 ```
@@ -265,7 +337,7 @@ Each item:
 |---|---|
 | `id` | stable string for this event (a key for the UI; not a hash) |
 | `at` | RFC3339 UTC, whole seconds |
-| `kind` | `filed`, `moved`, `renamed`, `folder_created`, `undone`, `backup_saved`, `backup_failed`, `question_asked`, `question_answered`. Reserved, not emitted yet because nothing records it: `scan` |
+| `kind` | `filed`, `moved`, `renamed`, `folder_created`, `steam_added`, `app_removed`, `app_uninstall_asked`, `undone`, `backup_saved`, `backup_failed`, `question_asked`, `question_answered`. Reserved, not emitted yet because nothing records it: `scan` |
 | `actor` | `hestia_rule`, `model`, `you`, `watcher`, or `unknown` (a journal line from before actors were recorded whose record is gone) |
 | `reason` | one plain sentence: `rule: pdf downloads`, `both models agreed: invoice`, `you answered: Taxes`, `you pressed Undo` |
 | `summary` | plain words, no jargon or hashes: `Filed 3 files into Documents/Finance`, `Renamed the folder Old to Older`, `Moved 3 items into Archive`, `Backup saved 12 changes` |

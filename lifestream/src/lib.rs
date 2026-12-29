@@ -6,6 +6,8 @@
 //! scanned folders and skips every path the sensitive list covers.
 
 pub mod answers;
+pub mod appdata;
+pub mod apps;
 pub mod auth;
 pub mod backup;
 pub mod bundle;
