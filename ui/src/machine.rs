@@ -203,7 +203,7 @@ impl State {
             move || super::jobs::run(Command::new("bash").arg(&script).arg(&repo).env("HESTIA_NOW", "1"), "the capture").map(|_| "captured. Saves shows what changed".to_string()));
     }
     /// Add a suggested place through the same add-path flow as typing it.
-    fn add_covered(&mut self, rel: &str) {
+    pub(crate) fn add_covered(&mut self, rel: &str) {
         let d = dir(&self.repo_dir);
         match add_path(&d, rel) {
             Ok(()) => {

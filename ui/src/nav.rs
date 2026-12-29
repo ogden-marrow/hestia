@@ -17,7 +17,7 @@ pub enum Place {
 /// The screens of each place, in tab order, with the tab's label.
 pub const STREAM: [(Pane, &str); 3] = [(Pane::Today, "Today"), (Pane::Questions, "Questions"), (Pane::Ask, "Search")];
 pub const LIBRARY: [(Pane, &str); 4] = [(Pane::Apps, "Applications"), (Pane::Folders, "Folders"), (Pane::Files, "Rules"), (Pane::Time, "Time")];
-pub const COMPUTER: [(Pane, &str); 3] = [(Pane::Machine, "Backup"), (Pane::History, "Saves"), (Pane::System, "Helpers")];
+pub const COMPUTER: [(Pane, &str); 4] = [(Pane::Machine, "Backup"), (Pane::Survey, "Everything"), (Pane::History, "Saves"), (Pane::System, "Helpers")];
 
 pub fn tabs(place: Place) -> &'static [(Pane, &'static str)] {
     match place {
@@ -32,7 +32,7 @@ pub fn place_of(p: Pane) -> Place {
     match p {
         Pane::Today | Pane::Questions | Pane::Ask => Place::Stream,
         Pane::Apps | Pane::Folders | Pane::Files | Pane::Time => Place::Library,
-        Pane::Machine | Pane::History | Pane::System => Place::Computer,
+        Pane::Machine | Pane::Survey | Pane::History | Pane::System => Place::Computer,
         Pane::Settings | Pane::Welcome => Place::Settings,
     }
 }
@@ -47,6 +47,7 @@ impl State {
             Pane::Files => self.open_files(),
             Pane::History => self.reload_repo(),
             Pane::Machine => self.reload_machine(),
+            Pane::Survey => self.survey_load(),
             Pane::Folders => { self.reload_tree(); self.refresh_plan(); }
             _ => {}
         }
@@ -100,7 +101,7 @@ mod tests {
 
     #[test]
     fn every_screen_is_in_exactly_one_place_and_in_its_places_tabs() {
-        for p in [Pane::Today, Pane::Questions, Pane::Ask, Pane::Apps, Pane::Folders, Pane::Files, Pane::Time, Pane::Machine, Pane::History, Pane::System] {
+        for p in [Pane::Today, Pane::Questions, Pane::Ask, Pane::Apps, Pane::Folders, Pane::Files, Pane::Time, Pane::Machine, Pane::Survey, Pane::History, Pane::System] {
             let place = place_of(p);
             assert!(tabs(place).iter().any(|(q, _)| *q == p), "{p:?} is not a tab of {place:?}");
         }
