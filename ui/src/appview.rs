@@ -48,7 +48,7 @@ fn cover(s: &State, it: &Item, i: usize) -> El {
         None => col().size(w, h).center().radius(d.r(tok::radius::MD)).fill(tint(&it.name))
             .child(text(it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()).font(style(&d, type_::TITLE)).color(d.on_accent())),
     };
-    col().key(format!("cover-{}", it.id)).w(w).gap(d.gap() * 0.5).on_press(move |s: &mut State| if s.un_pick { let id = s.library[i].id.clone(); s.un_plan(id, false) } else { s.open_item(i) })
+    col().key(format!("cover-{}", it.id)).label(it.name.clone()).focusable(true).w(w).gap(d.gap() * 0.5).on_press(move |s: &mut State| if s.un_pick { let id = s.library[i].id.clone(); s.un_plan(id, false) } else { s.open_item(i) })
         .child(art)
         .child(text(it.name.clone()).font(style(&d, type_::LABEL)).color(t.text).truncate())
 }
@@ -65,7 +65,9 @@ fn add_game(s: &State) -> El {
         .child(text("Name".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary))
         .child(super::field(&d, "add-name", &s.add_name, "What Steam should call it", |s: &mut State| &mut s.add_name))
         .child(text("Program".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary))
-        .child(super::field(&d, "add-exe", &s.add_exe, "Full path, like /home/you/Games/game.sh", |s: &mut State| &mut s.add_exe))
+        .child(row().w_full().gap(d.gap()).center_y()
+            .child(super::field(&d, "add-exe", &s.add_exe, "Full path, like /home/you/Games/game.sh", |s: &mut State| &mut s.add_exe).grow(1.0))
+            .child(super::questions::action(&d, "add-choose", "Choose…", "Choosing…", false, s.jobs.running("pick-exe"), |s: &mut State| s.pick_program())))
         .child(text("Close Steam first; Hestia never closes it for you. You can undo this from What happened.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink())
         .child(row().gap(d.gap())
             .child(super::questions::action(&d, "add-go", "Add to Steam", "Adding…", true, s.jobs.running("steam-add"), |s: &mut State| s.add_game()))
@@ -85,7 +87,7 @@ pub fn panel(s: &State) -> El {
 
     // Games are a shelf of covers; everything else is a list
     if s.app_show == 1 && !idx.is_empty() {
-        let mut shelf = row().w_full().gaps(d.pad(), d.pad()).flex_wrap();
+        let mut shelf = row().w_full().gaps(d.pad(), d.pad()).flex_wrap().role("grid").focus_group();
         for &i in &idx {
             shelf = shelf.child(cover(s, &s.library[i], i));
         }
@@ -98,7 +100,7 @@ pub fn panel(s: &State) -> El {
             .child(col().w_full().scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0).child(shelf));
     }
     // cards that wrap: one column when narrow, as many as fit when wide
-    let mut list = row().w_full().gaps(d.gap(), d.gap()).flex_wrap();
+    let mut list = row().w_full().gaps(d.gap(), d.gap()).flex_wrap().role("grid").focus_group();
     let mut last = "";
     for &i in &idx {
         let it = &s.library[i];
@@ -109,7 +111,7 @@ pub fn panel(s: &State) -> El {
         }
         let sub = match (it.about.as_str(), it.source) { ("", crate::apps::Source::Native) => it.group.to_string(), ("", src) => src.label().to_string(), (a, crate::apps::Source::Native) => a.to_string(), (a, src) if a == "Steam game" && src == crate::apps::Source::Steam => "Steam".to_string(), (a, src) => format!("{a} · {}", src.label()) };
         list = list.child(
-            row().key(format!("app-{}", it.id)).w(d.size(280.0)).min_h(d.size(64.0)).px(d.item_px()).py(d.gap()).gap(d.pad()).center_y().radius(d.r(tok::radius::MD)).fill(t.control_track)
+            row().key(format!("app-{}", it.id)).label(it.name.clone()).focusable(true).w(d.size(280.0)).min_h(d.size(64.0)).px(d.item_px()).py(d.gap()).gap(d.pad()).center_y().radius(d.r(tok::radius::MD)).fill(t.control_track)
                 .on_press(move |s: &mut State| if s.un_pick { let id = s.library[i].id.clone(); s.un_plan(id, false) } else { s.open_item(i) })
                 .child(icon(s, it, 40.0))
                 .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)
