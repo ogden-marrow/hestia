@@ -4,6 +4,7 @@
 #   name_regex     regex on the file name
 #   path_contains  substring of the ~-relative path
 # Order matters: specific rules first, generic last. Edit freely.
+# A file no rule gives a kind is then looked up in the list of file types (packaging/file-types.toml).
 
 # --- specific patterns (seen in this machine's data) ---
 [[rule]]

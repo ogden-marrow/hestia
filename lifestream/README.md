@@ -73,6 +73,57 @@ lifestream ask dark souls save games   # ranked by meaning, not by words
 - Git repos are recorded as one `project/git` entry (id = origin URL), so duplicate
   clones collapse into one record.
 
+## File types (`lifestream types`)
+
+`packaging/file-types.toml` is the one list of what an extension usually is (#336). It is compiled into the engine, so it
+is installed with the app and updated with it (`install.sh` and the `.deb` also put a copy in `libexec/hestia/` to read).
+
+```
+lifestream types list [--ext E]
+lifestream types suggest --ext E --name N --what W --kind K
+```
+
+**The list.** `[[type]]` entries: `ext` (lower case, no dot, `a-z 0-9 _ + -`, at most 16), `name` (at most 60), `what`
+(at most 160), and optionally `kind`, `magic` (hex strings, any one of them, at most 32 bytes each) and `offset`. Name and
+description are plain ASCII (letters, digits, spaces and `. , - ( ) ' + & : ;`): no slashes, nothing shaped like
+`word.word`, no word over 30 characters and none that addresses a reader ("ignore", "you", "always" and so on; the full
+list is `REFUSED_WORDS` in `src/filetypes.rs`). `kind` is one of `filetypes::KINDS`, all kinds Hestia already had. It is
+left out when none fits (3D, CAD, circuit boards) or the extension means several things. One loader
+(`FileTypes::parse`) checks all of it; one bad entry, unknown field or duplicate refuses the list, and a test loads the
+shipped one, so CI refuses a bad change.
+
+**In the rules.** `rules.toml` (or `scan --rules`) always wins. A file no rule gives a kind gets the list's kind for its
+extension, if it has one and, where the entry has `magic`, the file starts with it. The record says `by.name =
+"file-type"`, tier `rule`, confidence 1.0, so it is filed like any rule's.
+
+**To the model.** `suggest` adds `file_types` to the JSON it sends about a folder: `ext`, `name`, `what` and `kind` (only
+when the kind is one the model may answer) for the extensions shown for that folder, and no others. A folder's cached
+suggestion is redone when its entries change.
+
+**`types list`** prints one JSON object per type, by extension, then `{"count":N,"event":"summary"}`:
+
+```
+{"ext":"psd","name":"Photoshop document","what":"A layered picture from Adobe Photoshop","kind":"image","magic":["38425053"]}
+```
+
+`kind` is `null` when the type has none; `magic` and `offset` appear only when set.
+
+**`types suggest`** checks the four values with the same rules (a leading dot on `--ext` is dropped; `--kind` is one of the
+kinds or `none`) and prints **one JSON line**, sending nothing:
+
+| key | meaning |
+|---|---|
+| `event` | `"suggestion"` |
+| `sends` | `{"ext","name","what","kind"}`: everything that would leave the computer, exactly |
+| `repository` | `ogden-marrow/hestia` |
+| `title`, `body` | the issue as it will be worded, built from `sends` and fixed text only |
+| `url` | `https://github.com/ogden-marrow/hestia/issues/new?template=file_type.md&title=...&body=...`; the app opens it in the browser and the person presses submit |
+| `listed` | the entry the shipped list already has for that extension, or `null` |
+
+Refused: `{"event":"failed","kind":"refused","message":"..."}`, exit 1; the message never repeats what was typed, and no
+URL is made. File names, paths and contents are not inputs; a value shaped like a path or a file name, or that looks like a
+secret, is refused.
+
 ## Filing into your directory tree (`tree.toml`)
 
 `tree.toml` (repo root) is the tree you design: `inbox` folders whose loose files get

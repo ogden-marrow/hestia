@@ -40,6 +40,8 @@ mutate "the sign-in prints the token"                      lifestream/src/auth.r
 mutate "hostile file names are not cleaned"                lifestream/src/bundle.rs 'c.is_control()
             ||' 'false
             ||' rs hostile_names
+mutate "the file type list accepts words that address the model" lifestream/src/filetypes.rs 'if words.iter().any(|w| REFUSED_WORDS.contains(w)) ||' 'if words.iter().any(|w| REFUSED_WORDS.is_empty() && w.is_empty()) ||' rs hostile_entries
+mutate "the model is told about listed types from other folders" lifestream/src/bundle.rs 'self.exts.iter().filter_map(|(e, _)| filetypes::builtin().get(e.strip_prefix('"'"'.'"'"')?)).collect()' 'filetypes::builtin().iter().collect()' rs only_about_the_types
 mutate "direction-changing characters are not removed from names" lifestream/src/bundle.rs "'\\u{202A}'..='\\u{202E}' | " '' rs hostile_names
 mutate "undo accepts a journal that leaves the home folder" lifestream/src/tree.rs 'rel_ok(rel).then(|| home.join(rel))' 'Some(home.join(rel))' rs undo_treats_the_journal
 mutate "the folder mover replaces an existing destination" lifestream/src/tree.rs 'if fs::symlink_metadata(dst).is_ok() {' 'if false {' rs move_dir_refusals

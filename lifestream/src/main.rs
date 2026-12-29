@@ -104,6 +104,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SteamCmd,
     },
+    /// The list of file types Hestia ships (what an extension usually is), and how to suggest a new one. One JSON object per line.
+    /// Contract in lifestream/README.md.
+    Types {
+        #[command(subcommand)]
+        cmd: TypesCmd,
+    },
     /// Show the directory tree (tree.toml); --apply creates its folders
     Tree {
         #[arg(long)]
@@ -263,6 +269,31 @@ enum Cmd {
         since_hours: i64,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TypesCmd {
+    /// Every listed type, one JSON object per line, then a summary. Read-only.
+    List {
+        /// only this extension, e.g. dng
+        #[arg(long)]
+        ext: Option<String>,
+    },
+    /// Check a suggestion and print exactly what it would send, with a link to a new issue. Sends nothing itself.
+    Suggest {
+        /// the extension, without the dot, e.g. dng
+        #[arg(long)]
+        ext: String,
+        /// what people call the type
+        #[arg(long)]
+        name: String,
+        /// one short description of what such a file usually is
+        #[arg(long)]
+        what: String,
+        /// one of Hestia's kinds, or none
+        #[arg(long)]
+        kind: String,
     },
 }
 
@@ -456,6 +487,16 @@ fn main() {
 fn run() -> Result<()> {
     let cmd = Cli::parse().cmd;
     match cmd {
+        Cmd::Types { cmd: TypesCmd::List { ext } } => {
+            lifestream::filetypes::cmd_list(ext.as_deref());
+            Ok(())
+        }
+        Cmd::Types { cmd: TypesCmd::Suggest { ext, name, what, kind } } => {
+            if !lifestream::filetypes::cmd_suggest(&ext, &name, &what, &kind) {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Cmd::Tree { tree, apply, r#move } => lifestream::tree::cmd_tree(tree, apply, r#move),
         Cmd::File { tree, out, manifest, apply, undo, batch } => lifestream::tree::cmd_file(tree, &stream_dir(out)?, manifest, apply, undo, batch),
         Cmd::BackupState { share, notify } => lifestream::backup::cmd(share, notify),

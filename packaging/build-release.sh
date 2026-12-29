@@ -36,6 +36,7 @@ glib-compile-schemas "$d/usr/share/gnome-shell/extensions/hestia-clipboard@hesti
 # and each person runs `hestia-setup` once (the same script install.sh runs) to seed their settings and enable the user units
 install -d "$d/usr/libexec/hestia"; cp "$here"/packaging/libexec/* "$d/usr/libexec/hestia/"; chmod +x "$d"/usr/libexec/hestia/*.sh
 cp -r "$here/packaging/systemd" "$d/usr/libexec/hestia/systemd"
+install -m644 "$here/packaging/file-types.toml" "$d/usr/libexec/hestia/file-types.toml"
 ln -s ../libexec/hestia/setup-user.sh "$d/usr/bin/hestia-setup"
 mkdir -p "$d/DEBIAN"
 printf '#!/bin/sh\necho "Hestia is installed. Run hestia-setup once as your own user to turn on the background backup and the schedules."\n' > "$d/DEBIAN/postinst"; chmod 755 "$d/DEBIAN/postinst"

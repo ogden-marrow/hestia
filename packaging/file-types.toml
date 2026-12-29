@@ -1,0 +1,2360 @@
+# What common file types are: the list Hestia ships. It is used by the rules (a type with a `kind` files a file no other
+# rule knew) and shown to the local model for the extensions in the folder it is asked about. It is MODEL INPUT, so it is
+# held to strict rules, checked by `cargo test` (lifestream/src/filetypes.rs); a change that breaks one fails CI.
+#
+#   ext     the extension, lower case, without the dot: a-z 0-9 _ + - , at most 16
+#   name    what people call it, at most 60 characters
+#   what    one short description of what it usually is, at most 160 characters. A description, never a request:
+#           plain ASCII, no slashes, file names or addresses, and no words addressed to a reader (the check names them)
+#   kind    optional: a kind Hestia already has. Left out when none fits (3D, CAD, circuit boards) or when the
+#           extension means different things, so such a file is described but never filed on its extension alone
+#   magic   optional: what the file starts with, in hex; any one of the list. With it, a file that does not start this
+#           way is not filed from this list.  offset: where those bytes sit (default 0)
+#
+# To suggest a type: `lifestream types suggest`, or a pull request. Only add what you know to be true.
+
+
+# ---- Documents
+
+[[type]]
+ext = "pdf"
+name = "PDF"
+what = "A page-exact document: letters, manuals, forms, scans"
+kind = "document/pdf"
+magic = ["25504446"]
+
+[[type]]
+ext = "txt"
+name = "Plain text"
+what = "Text without any formatting"
+kind = "document/text"
+
+[[type]]
+ext = "md"
+name = "Markdown"
+what = "Plain text with simple formatting marks, often notes or project documentation"
+kind = "document/text"
+
+[[type]]
+ext = "markdown"
+name = "Markdown"
+what = "Plain text with simple formatting marks"
+kind = "document/text"
+
+[[type]]
+ext = "rst"
+name = "reStructuredText"
+what = "Plain text with formatting marks, common in software documentation"
+kind = "document/text"
+
+[[type]]
+ext = "rtf"
+name = "Rich Text"
+what = "A formatted text document that most word processors open"
+kind = "document/text"
+magic = ["7B5C727466"]
+
+[[type]]
+ext = "doc"
+name = "Word document (old)"
+what = "A Microsoft Word document in the older binary format"
+kind = "document/text"
+magic = ["D0CF11E0A1B11AE1"]
+
+[[type]]
+ext = "docx"
+name = "Word document"
+what = "A Microsoft Word document"
+kind = "document/text"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "docm"
+name = "Word document with macros"
+what = "A Microsoft Word document that can run macros"
+kind = "document/text"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "odt"
+name = "OpenDocument text"
+what = "A word processor document from LibreOffice and similar"
+kind = "document/text"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "pages"
+name = "Apple Pages"
+what = "A word processor document from Apple Pages"
+kind = "document/text"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "wpd"
+name = "WordPerfect"
+what = "A WordPerfect word processor document"
+kind = "document/text"
+
+[[type]]
+ext = "tex"
+name = "LaTeX"
+what = "The source of a typeset document, common for papers"
+kind = "document/text"
+
+[[type]]
+ext = "xls"
+name = "Excel workbook (old)"
+what = "A Microsoft Excel spreadsheet in the older binary format"
+kind = "document/spreadsheet"
+magic = ["D0CF11E0A1B11AE1"]
+
+[[type]]
+ext = "xlsx"
+name = "Excel workbook"
+what = "A Microsoft Excel spreadsheet"
+kind = "document/spreadsheet"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "xlsm"
+name = "Excel workbook with macros"
+what = "A Microsoft Excel spreadsheet that can run macros"
+kind = "document/spreadsheet"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "xlsb"
+name = "Excel binary workbook"
+what = "A Microsoft Excel spreadsheet stored in binary form"
+kind = "document/spreadsheet"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "ods"
+name = "OpenDocument spreadsheet"
+what = "A spreadsheet from LibreOffice and similar"
+kind = "document/spreadsheet"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "numbers"
+name = "Apple Numbers"
+what = "A spreadsheet from Apple Numbers"
+kind = "document/spreadsheet"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "csv"
+name = "Comma-separated values"
+what = "A table as plain text, often an export from a bank or an app"
+kind = "document/spreadsheet"
+
+[[type]]
+ext = "tsv"
+name = "Tab-separated values"
+what = "A table as plain text"
+kind = "document/spreadsheet"
+
+[[type]]
+ext = "ppt"
+name = "PowerPoint (old)"
+what = "A Microsoft PowerPoint presentation in the older binary format"
+kind = "document/presentation"
+magic = ["D0CF11E0A1B11AE1"]
+
+[[type]]
+ext = "pptx"
+name = "PowerPoint"
+what = "A Microsoft PowerPoint presentation"
+kind = "document/presentation"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "odp"
+name = "OpenDocument presentation"
+what = "A presentation from LibreOffice and similar"
+kind = "document/presentation"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "epub"
+name = "EPUB e-book"
+what = "An e-book in the open EPUB format"
+kind = "document/ebook"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "mobi"
+name = "Mobipocket e-book"
+what = "An e-book for older Kindle readers"
+kind = "document/ebook"
+magic = ["424F4F4B4D4F4249"]
+offset = 60
+
+[[type]]
+ext = "azw"
+name = "Kindle e-book"
+what = "An e-book bought for a Kindle reader"
+kind = "document/ebook"
+
+[[type]]
+ext = "azw3"
+name = "Kindle e-book"
+what = "An e-book for Kindle readers"
+kind = "document/ebook"
+magic = ["424F4F4B4D4F4249"]
+offset = 60
+
+[[type]]
+ext = "fb2"
+name = "FictionBook"
+what = "An e-book in the FictionBook format"
+kind = "document/ebook"
+
+[[type]]
+ext = "cbz"
+name = "Comic book archive (zip)"
+what = "A comic or scanned book as zipped pictures"
+kind = "document/ebook"
+magic = ["504B0304", "504B0506", "526172211A07"]
+
+[[type]]
+ext = "cbr"
+name = "Comic book archive (rar)"
+what = "A comic or scanned book as pictures in a RAR archive"
+kind = "document/ebook"
+magic = ["526172211A07", "504B0304"]
+
+[[type]]
+ext = "djvu"
+name = "DjVu"
+what = "A scanned document or book"
+magic = ["41542654464F524D"]
+
+[[type]]
+ext = "html"
+name = "Web page"
+what = "A saved or hand-written web page"
+
+[[type]]
+ext = "htm"
+name = "Web page"
+what = "A saved or hand-written web page"
+
+[[type]]
+ext = "ics"
+name = "Calendar entry"
+what = "Events or a calendar in the iCalendar format"
+
+[[type]]
+ext = "vcf"
+name = "Contact card or variant calls"
+what = "Usually contacts; also used for genetic variant data"
+
+[[type]]
+ext = "eml"
+name = "Email message"
+what = "One saved email message"
+
+[[type]]
+ext = "mbox"
+name = "Mailbox"
+what = "Many emails kept in one file"
+
+[[type]]
+ext = "srt"
+name = "Subtitles"
+what = "Subtitle text for a video"
+
+[[type]]
+ext = "vtt"
+name = "WebVTT subtitles"
+what = "Subtitle text for web video"
+
+# ---- Pictures
+
+[[type]]
+ext = "jpg"
+name = "JPEG picture"
+what = "A compressed photo or image"
+kind = "image"
+magic = ["FFD8FF"]
+
+[[type]]
+ext = "jpeg"
+name = "JPEG picture"
+what = "A compressed photo or image"
+kind = "image"
+magic = ["FFD8FF"]
+
+[[type]]
+ext = "jfif"
+name = "JPEG picture"
+what = "A JPEG image saved under its older container name"
+kind = "image"
+magic = ["FFD8FF"]
+
+[[type]]
+ext = "png"
+name = "PNG picture"
+what = "An image with exact pixels, often a screenshot or graphic"
+kind = "image"
+magic = ["89504E470D0A1A0A"]
+
+[[type]]
+ext = "gif"
+name = "GIF picture"
+what = "A small image or short silent animation"
+kind = "image"
+magic = ["474946383761", "474946383961"]
+
+[[type]]
+ext = "webp"
+name = "WebP picture"
+what = "A compressed image, common on the web"
+kind = "image"
+magic = ["57454250"]
+offset = 8
+
+[[type]]
+ext = "bmp"
+name = "Bitmap picture"
+what = "An uncompressed image"
+kind = "image"
+magic = ["424D"]
+
+[[type]]
+ext = "tif"
+name = "TIFF picture"
+what = "A high quality image, often a scan"
+kind = "image"
+magic = ["49492A00", "4D4D002A", "49492B00", "4D4D002B"]
+
+[[type]]
+ext = "tiff"
+name = "TIFF picture"
+what = "A high quality image, often a scan"
+kind = "image"
+magic = ["49492A00", "4D4D002A", "49492B00", "4D4D002B"]
+
+[[type]]
+ext = "heic"
+name = "HEIC photo"
+what = "A compressed photo, the default on recent iPhones"
+kind = "image"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "heif"
+name = "HEIF picture"
+what = "A compressed image in the HEIF container"
+kind = "image"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "avif"
+name = "AVIF picture"
+what = "A compressed image in the AVIF format"
+kind = "image"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "jxl"
+name = "JPEG XL picture"
+what = "A compressed image in the JPEG XL format"
+kind = "image"
+magic = ["FF0A", "0000000C4A584C200D0A870A"]
+
+[[type]]
+ext = "svg"
+name = "SVG drawing"
+what = "A vector drawing that stays sharp at any size"
+kind = "image"
+
+[[type]]
+ext = "ico"
+name = "Icon"
+what = "A small picture used as a program or website icon"
+kind = "image"
+magic = ["00000100"]
+
+[[type]]
+ext = "psd"
+name = "Photoshop document"
+what = "A layered picture from Adobe Photoshop"
+kind = "image"
+magic = ["38425053"]
+
+[[type]]
+ext = "xcf"
+name = "GIMP image"
+what = "A layered picture from GIMP"
+kind = "image"
+magic = ["67696D7020786366"]
+
+[[type]]
+ext = "kra"
+name = "Krita image"
+what = "A layered painting from Krita"
+kind = "image"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "ai"
+name = "Adobe Illustrator artwork"
+what = "A vector drawing from Adobe Illustrator"
+kind = "image"
+
+[[type]]
+ext = "exr"
+name = "OpenEXR picture"
+what = "A high dynamic range image from 3D and film work"
+kind = "image"
+magic = ["762F3101"]
+
+# ---- Camera raw photos
+
+[[type]]
+ext = "dng"
+name = "Digital Negative"
+what = "A raw photo from a camera or phone, in the open format from Adobe"
+kind = "image/raw"
+magic = ["49492A00", "4D4D002A"]
+
+[[type]]
+ext = "cr2"
+name = "Canon raw"
+what = "A raw photo from a Canon camera"
+kind = "image/raw"
+magic = ["49492A00", "4D4D002A"]
+
+[[type]]
+ext = "cr3"
+name = "Canon raw"
+what = "A raw photo from a newer Canon camera"
+kind = "image/raw"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "nef"
+name = "Nikon raw"
+what = "A raw photo from a Nikon camera"
+kind = "image/raw"
+magic = ["49492A00", "4D4D002A"]
+
+[[type]]
+ext = "nrw"
+name = "Nikon raw"
+what = "A raw photo from a Nikon compact camera"
+kind = "image/raw"
+magic = ["49492A00", "4D4D002A"]
+
+[[type]]
+ext = "arw"
+name = "Sony raw"
+what = "A raw photo from a Sony camera"
+kind = "image/raw"
+magic = ["49492A00", "4D4D002A"]
+
+[[type]]
+ext = "sr2"
+name = "Sony raw"
+what = "A raw photo from an older Sony camera"
+kind = "image/raw"
+magic = ["49492A00", "4D4D002A"]
+
+[[type]]
+ext = "srf"
+name = "Sony raw"
+what = "A raw photo from an older Sony camera"
+kind = "image/raw"
+
+[[type]]
+ext = "raf"
+name = "Fujifilm raw"
+what = "A raw photo from a Fujifilm camera"
+kind = "image/raw"
+magic = ["46554A4946494C4D4343442D524157"]
+
+[[type]]
+ext = "orf"
+name = "Olympus raw"
+what = "A raw photo from an Olympus or OM System camera"
+kind = "image/raw"
+
+[[type]]
+ext = "rw2"
+name = "Panasonic raw"
+what = "A raw photo from a Panasonic camera"
+kind = "image/raw"
+magic = ["49495500"]
+
+[[type]]
+ext = "rwl"
+name = "Leica raw"
+what = "A raw photo from a Leica camera"
+kind = "image/raw"
+
+[[type]]
+ext = "pef"
+name = "Pentax raw"
+what = "A raw photo from a Pentax camera"
+kind = "image/raw"
+
+[[type]]
+ext = "srw"
+name = "Samsung raw"
+what = "A raw photo from a Samsung camera"
+kind = "image/raw"
+
+[[type]]
+ext = "x3f"
+name = "Sigma raw"
+what = "A raw photo from a Sigma camera"
+kind = "image/raw"
+magic = ["464F5662"]
+
+[[type]]
+ext = "3fr"
+name = "Hasselblad raw"
+what = "A raw photo from a Hasselblad camera"
+kind = "image/raw"
+
+[[type]]
+ext = "fff"
+name = "Hasselblad raw"
+what = "A raw photo from a Hasselblad camera or scanner"
+kind = "image/raw"
+
+[[type]]
+ext = "iiq"
+name = "Phase One raw"
+what = "A raw photo from a Phase One camera"
+kind = "image/raw"
+
+[[type]]
+ext = "erf"
+name = "Epson raw"
+what = "A raw photo from an Epson camera"
+kind = "image/raw"
+
+[[type]]
+ext = "dcr"
+name = "Kodak raw"
+what = "A raw photo from a Kodak camera"
+kind = "image/raw"
+
+[[type]]
+ext = "kdc"
+name = "Kodak raw"
+what = "A raw photo from a Kodak camera"
+kind = "image/raw"
+
+[[type]]
+ext = "mrw"
+name = "Minolta raw"
+what = "A raw photo from a Minolta camera"
+kind = "image/raw"
+
+[[type]]
+ext = "gpr"
+name = "GoPro raw"
+what = "A raw photo from a GoPro camera"
+kind = "image/raw"
+
+[[type]]
+ext = "xmp"
+name = "Photo sidecar"
+what = "Editing settings and labels kept beside a photo"
+
+[[type]]
+ext = "aae"
+name = "Apple photo edit sidecar"
+what = "Edits made on an Apple device, kept beside the photo"
+
+# ---- Audio
+
+[[type]]
+ext = "mp3"
+name = "MP3 audio"
+what = "Compressed music or speech"
+kind = "audio"
+
+[[type]]
+ext = "flac"
+name = "FLAC audio"
+what = "Lossless compressed music"
+kind = "audio"
+magic = ["664C6143"]
+
+[[type]]
+ext = "ogg"
+name = "Ogg audio"
+what = "Compressed audio in the Ogg container"
+kind = "audio"
+magic = ["4F676753"]
+
+[[type]]
+ext = "opus"
+name = "Opus audio"
+what = "Compressed speech or music, common for voice messages"
+kind = "audio"
+magic = ["4F676753"]
+
+[[type]]
+ext = "wav"
+name = "WAV audio"
+what = "Uncompressed sound, often a recording"
+kind = "audio"
+magic = ["57415645"]
+offset = 8
+
+[[type]]
+ext = "m4a"
+name = "MPEG-4 audio"
+what = "Compressed music or a voice memo"
+kind = "audio"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "m4b"
+name = "Audiobook"
+what = "An audiobook in the MPEG-4 format"
+kind = "audio"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "aac"
+name = "AAC audio"
+what = "Compressed audio"
+kind = "audio"
+
+[[type]]
+ext = "wma"
+name = "Windows Media audio"
+what = "Compressed audio from Windows Media"
+kind = "audio"
+magic = ["3026B2758E66CF11"]
+
+[[type]]
+ext = "aif"
+name = "AIFF audio"
+what = "Uncompressed sound, common on Apple computers"
+kind = "audio"
+magic = ["464F524D"]
+
+[[type]]
+ext = "aiff"
+name = "AIFF audio"
+what = "Uncompressed sound, common on Apple computers"
+kind = "audio"
+magic = ["464F524D"]
+
+[[type]]
+ext = "mid"
+name = "MIDI music"
+what = "Notes and timing for instruments, not recorded sound"
+kind = "audio"
+magic = ["4D546864"]
+
+[[type]]
+ext = "midi"
+name = "MIDI music"
+what = "Notes and timing for instruments, not recorded sound"
+kind = "audio"
+magic = ["4D546864"]
+
+[[type]]
+ext = "ape"
+name = "Monkey's Audio"
+what = "Lossless compressed music"
+kind = "audio"
+magic = ["4D414320"]
+
+[[type]]
+ext = "wv"
+name = "WavPack audio"
+what = "Lossless compressed music"
+kind = "audio"
+magic = ["7776706B"]
+
+[[type]]
+ext = "dsf"
+name = "DSD audio"
+what = "High resolution music in the DSD format"
+kind = "audio"
+magic = ["44534420"]
+
+[[type]]
+ext = "dff"
+name = "DSDIFF audio"
+what = "High resolution music in the DSD format"
+kind = "audio"
+magic = ["46524D38"]
+
+[[type]]
+ext = "amr"
+name = "AMR audio"
+what = "A compressed voice recording from a phone"
+kind = "audio"
+magic = ["2321414D52"]
+
+[[type]]
+ext = "mka"
+name = "Matroska audio"
+what = "Audio in the Matroska container"
+kind = "audio"
+magic = ["1A45DFA3"]
+
+[[type]]
+ext = "caf"
+name = "Core Audio"
+what = "Sound in the Core Audio format from Apple"
+kind = "audio"
+magic = ["63616666"]
+
+[[type]]
+ext = "m3u"
+name = "Playlist"
+what = "A list of tracks to play, not the sound itself"
+
+[[type]]
+ext = "m3u8"
+name = "Playlist"
+what = "A list of tracks or a stream, not the sound itself"
+
+[[type]]
+ext = "cue"
+name = "Cue sheet"
+what = "Track list and layout for a disc image or album"
+
+# ---- Video
+
+[[type]]
+ext = "mp4"
+name = "MP4 video"
+what = "A video, the most common format"
+kind = "video"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "m4v"
+name = "MPEG-4 video"
+what = "A video in the MPEG-4 format"
+kind = "video"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "mov"
+name = "QuickTime video"
+what = "A video, often straight from a phone or camera"
+kind = "video"
+
+[[type]]
+ext = "mkv"
+name = "Matroska video"
+what = "A video that can hold several audio and subtitle tracks"
+kind = "video"
+magic = ["1A45DFA3"]
+
+[[type]]
+ext = "webm"
+name = "WebM video"
+what = "A video for the web"
+kind = "video"
+magic = ["1A45DFA3"]
+
+[[type]]
+ext = "avi"
+name = "AVI video"
+what = "An older video format from Windows"
+kind = "video"
+magic = ["41564920"]
+offset = 8
+
+[[type]]
+ext = "wmv"
+name = "Windows Media video"
+what = "A video from Windows Media"
+kind = "video"
+magic = ["3026B2758E66CF11"]
+
+[[type]]
+ext = "mpg"
+name = "MPEG video"
+what = "An MPEG video"
+kind = "video"
+
+[[type]]
+ext = "mpeg"
+name = "MPEG video"
+what = "An MPEG video"
+kind = "video"
+
+[[type]]
+ext = "m2ts"
+name = "Camcorder or Blu-ray video"
+what = "A high definition video from a camcorder or disc"
+kind = "video"
+
+[[type]]
+ext = "flv"
+name = "Flash video"
+what = "An older web video format"
+kind = "video"
+magic = ["464C56"]
+
+[[type]]
+ext = "3gp"
+name = "Phone video"
+what = "A small video from a mobile phone"
+kind = "video"
+magic = ["66747970"]
+offset = 4
+
+[[type]]
+ext = "ogv"
+name = "Ogg video"
+what = "A video in the Ogg container"
+kind = "video"
+magic = ["4F676753"]
+
+[[type]]
+ext = "vob"
+name = "DVD video"
+what = "Video taken from a DVD"
+kind = "video"
+magic = ["000001BA"]
+
+[[type]]
+ext = "insv"
+name = "Insta360 video"
+what = "A 360 degree video from an Insta360 camera"
+kind = "video"
+
+[[type]]
+ext = "braw"
+name = "Blackmagic raw video"
+what = "Raw footage from a Blackmagic camera"
+kind = "video"
+
+[[type]]
+ext = "r3d"
+name = "RED raw video"
+what = "Raw footage from a RED camera"
+kind = "video"
+
+[[type]]
+ext = "mxf"
+name = "Professional video"
+what = "Video from professional cameras and editing systems"
+kind = "video"
+
+[[type]]
+ext = "mts"
+name = "Camcorder video or TypeScript"
+what = "A camcorder recording, or a TypeScript source file"
+
+# ---- Archives
+
+[[type]]
+ext = "zip"
+name = "Zip archive"
+what = "Several files compressed into one"
+kind = "archive"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "zipx"
+name = "Zip archive (extended)"
+what = "A zip archive using newer compression"
+kind = "archive"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "7z"
+name = "7-Zip archive"
+what = "Several files compressed into one"
+kind = "archive"
+magic = ["377ABCAF271C"]
+
+[[type]]
+ext = "rar"
+name = "RAR archive"
+what = "Several files compressed into one"
+kind = "archive"
+magic = ["526172211A07"]
+
+[[type]]
+ext = "tar"
+name = "Tar archive"
+what = "Several files bundled into one, common on Linux"
+kind = "archive"
+magic = ["7573746172"]
+offset = 257
+
+[[type]]
+ext = "gz"
+name = "Gzip"
+what = "A compressed file, often a compressed tar archive"
+kind = "archive"
+magic = ["1F8B"]
+
+[[type]]
+ext = "tgz"
+name = "Compressed tar archive"
+what = "A tar archive compressed with gzip"
+kind = "archive"
+magic = ["1F8B"]
+
+[[type]]
+ext = "xz"
+name = "XZ"
+what = "A compressed file, often a compressed tar archive"
+kind = "archive"
+magic = ["FD377A585A00"]
+
+[[type]]
+ext = "txz"
+name = "Compressed tar archive"
+what = "A tar archive compressed with xz"
+kind = "archive"
+magic = ["FD377A585A00"]
+
+[[type]]
+ext = "bz2"
+name = "Bzip2"
+what = "A compressed file"
+kind = "archive"
+magic = ["425A68"]
+
+[[type]]
+ext = "tbz2"
+name = "Compressed tar archive"
+what = "A tar archive compressed with bzip2"
+kind = "archive"
+magic = ["425A68"]
+
+[[type]]
+ext = "zst"
+name = "Zstandard"
+what = "A compressed file"
+kind = "archive"
+magic = ["28B52FFD"]
+
+[[type]]
+ext = "lz4"
+name = "LZ4"
+what = "A compressed file"
+kind = "archive"
+magic = ["04224D18"]
+
+[[type]]
+ext = "lzma"
+name = "LZMA"
+what = "A compressed file"
+kind = "archive"
+
+[[type]]
+ext = "cab"
+name = "Windows cabinet"
+what = "A compressed package used by Windows installers"
+kind = "archive"
+magic = ["4D534346"]
+
+[[type]]
+ext = "cpio"
+name = "Cpio archive"
+what = "Several files bundled into one, used inside Linux packages"
+kind = "archive"
+
+[[type]]
+ext = "lzh"
+name = "LHA archive"
+what = "An older compressed archive"
+kind = "archive"
+
+[[type]]
+ext = "lha"
+name = "LHA archive"
+what = "An older compressed archive"
+kind = "archive"
+
+# ---- Disk and disc images
+
+[[type]]
+ext = "iso"
+name = "Disc image"
+what = "A copy of a CD, DVD or Blu-ray, often an installer"
+kind = "disk-image"
+
+[[type]]
+ext = "img"
+name = "Raw disk image"
+what = "A sector by sector copy of a disk or memory card"
+kind = "disk-image"
+
+[[type]]
+ext = "vhd"
+name = "Virtual hard disk or VHDL"
+what = "Usually a virtual machine disk; also VHDL hardware source"
+kind = "disk-image"
+
+[[type]]
+ext = "vhdx"
+name = "Virtual hard disk"
+what = "A virtual machine disk from Microsoft Hyper-V"
+kind = "disk-image"
+magic = ["7668647866696C65"]
+
+[[type]]
+ext = "qcow2"
+name = "QEMU disk"
+what = "A virtual machine disk from QEMU"
+kind = "disk-image"
+magic = ["514649FB"]
+
+[[type]]
+ext = "vmdk"
+name = "VMware disk"
+what = "A virtual machine disk"
+kind = "disk-image"
+
+[[type]]
+ext = "vdi"
+name = "VirtualBox disk"
+what = "A virtual machine disk from VirtualBox"
+kind = "disk-image"
+
+[[type]]
+ext = "ova"
+name = "Virtual machine package"
+what = "A whole virtual machine packed into one file"
+kind = "disk-image"
+
+[[type]]
+ext = "wim"
+name = "Windows image"
+what = "An image of a Windows installation"
+kind = "disk-image"
+magic = ["4D5357494D000000"]
+
+[[type]]
+ext = "nrg"
+name = "Nero disc image"
+what = "A disc copy made by Nero"
+kind = "disk-image"
+
+[[type]]
+ext = "toast"
+name = "Toast disc image"
+what = "A disc copy made by Roxio Toast"
+kind = "disk-image"
+
+[[type]]
+ext = "squashfs"
+name = "SquashFS image"
+what = "A compressed read-only file system"
+kind = "disk-image"
+magic = ["68737173"]
+
+[[type]]
+ext = "mdf"
+name = "Disc image or database"
+what = "A disc copy, or a Microsoft SQL Server database"
+
+# ---- 3D models and CAD (no kind of its own yet)
+
+[[type]]
+ext = "stl"
+name = "STL 3D model"
+what = "A 3D shape made of triangles, the usual file for 3D printing"
+
+[[type]]
+ext = "3mf"
+name = "3MF 3D model"
+what = "A 3D printing model with units, colors and settings"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "obj"
+name = "OBJ 3D model or object file"
+what = "A 3D model, or compiled program code waiting to be linked"
+
+[[type]]
+ext = "step"
+name = "STEP CAD model"
+what = "An exact CAD solid, used to exchange parts between CAD programs"
+magic = ["49534F2D31303330332D3231"]
+
+[[type]]
+ext = "stp"
+name = "STEP CAD model"
+what = "An exact CAD solid, used to exchange parts between CAD programs"
+magic = ["49534F2D31303330332D3231"]
+
+[[type]]
+ext = "iges"
+name = "IGES CAD model"
+what = "An older format for exchanging CAD shapes"
+
+[[type]]
+ext = "igs"
+name = "IGES CAD model"
+what = "An older format for exchanging CAD shapes"
+
+[[type]]
+ext = "dxf"
+name = "DXF drawing"
+what = "A 2D or 3D drawing for CAD, laser cutting and CNC"
+
+[[type]]
+ext = "dwg"
+name = "AutoCAD drawing"
+what = "A drawing from AutoCAD and compatible programs"
+magic = ["41433130"]
+
+[[type]]
+ext = "f3d"
+name = "Fusion design"
+what = "A design from Autodesk Fusion"
+
+[[type]]
+ext = "f3z"
+name = "Fusion design archive"
+what = "A design from Autodesk Fusion with the parts it links to"
+
+[[type]]
+ext = "fcstd"
+name = "FreeCAD document"
+what = "A model from FreeCAD"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "scad"
+name = "OpenSCAD script"
+what = "A 3D model written as code for OpenSCAD"
+
+[[type]]
+ext = "sldprt"
+name = "SolidWorks part"
+what = "One part from SolidWorks"
+
+[[type]]
+ext = "sldasm"
+name = "SolidWorks assembly"
+what = "Parts put together in SolidWorks"
+
+[[type]]
+ext = "ipt"
+name = "Inventor part"
+what = "One part from Autodesk Inventor"
+
+[[type]]
+ext = "iam"
+name = "Inventor assembly"
+what = "Parts put together in Autodesk Inventor"
+
+[[type]]
+ext = "x_t"
+name = "Parasolid model"
+what = "An exact CAD solid in text form"
+
+[[type]]
+ext = "x_b"
+name = "Parasolid model"
+what = "An exact CAD solid in binary form"
+
+[[type]]
+ext = "blend"
+name = "Blender project"
+what = "A 3D scene from Blender"
+
+[[type]]
+ext = "fbx"
+name = "FBX 3D scene"
+what = "A 3D model or animation exchanged between 3D programs"
+
+[[type]]
+ext = "gltf"
+name = "glTF 3D scene"
+what = "A 3D model for games and the web"
+
+[[type]]
+ext = "glb"
+name = "glTF 3D scene (binary)"
+what = "A 3D model for games and the web in one file"
+magic = ["676C5446"]
+
+[[type]]
+ext = "ply"
+name = "PLY 3D model"
+what = "A 3D mesh or point cloud, often from a scanner"
+magic = ["706C79"]
+
+[[type]]
+ext = "dae"
+name = "Collada 3D scene"
+what = "A 3D model exchanged between 3D programs"
+
+[[type]]
+ext = "3ds"
+name = "3D Studio model or 3DS game"
+what = "A 3D Studio model, or a Nintendo 3DS game dump"
+
+[[type]]
+ext = "skp"
+name = "SketchUp model"
+what = "A 3D model from SketchUp"
+
+[[type]]
+ext = "gcode"
+name = "G-code"
+what = "Movement commands for a 3D printer or CNC machine"
+
+# ---- Electronics and circuit boards (no kind of its own yet)
+
+[[type]]
+ext = "kicad_pro"
+name = "KiCad project"
+what = "The project file of a KiCad electronics design"
+
+[[type]]
+ext = "kicad_pcb"
+name = "KiCad circuit board"
+what = "A circuit board layout from KiCad"
+magic = ["286B696361645F706362"]
+
+[[type]]
+ext = "kicad_sch"
+name = "KiCad schematic"
+what = "A circuit schematic from KiCad"
+magic = ["286B696361645F736368"]
+
+[[type]]
+ext = "kicad_mod"
+name = "KiCad footprint"
+what = "The copper pattern of one component for KiCad"
+
+[[type]]
+ext = "kicad_sym"
+name = "KiCad symbol library"
+what = "Schematic symbols for KiCad"
+
+[[type]]
+ext = "sch"
+name = "Schematic"
+what = "A circuit schematic from Eagle or older KiCad"
+
+[[type]]
+ext = "brd"
+name = "Circuit board"
+what = "A circuit board layout from Eagle and other board programs"
+
+[[type]]
+ext = "lbr"
+name = "Eagle library"
+what = "Component symbols and footprints for Eagle"
+
+[[type]]
+ext = "schdoc"
+name = "Altium schematic"
+what = "A circuit schematic from Altium Designer"
+
+[[type]]
+ext = "pcbdoc"
+name = "Altium circuit board"
+what = "A circuit board layout from Altium Designer"
+
+[[type]]
+ext = "gbr"
+name = "Gerber layer"
+what = "One manufacturing layer of a circuit board"
+
+[[type]]
+ext = "gtl"
+name = "Gerber top copper"
+what = "Top copper layer for circuit board manufacturing"
+
+[[type]]
+ext = "gbl"
+name = "Gerber bottom copper"
+what = "Bottom copper layer for circuit board manufacturing"
+
+[[type]]
+ext = "gts"
+name = "Gerber top solder mask"
+what = "Top solder mask layer for circuit board manufacturing"
+
+[[type]]
+ext = "gbs"
+name = "Gerber bottom solder mask"
+what = "Bottom solder mask layer for circuit board manufacturing"
+
+[[type]]
+ext = "gto"
+name = "Gerber top silkscreen"
+what = "Top printed markings layer for circuit board manufacturing"
+
+[[type]]
+ext = "gbo"
+name = "Gerber bottom silkscreen"
+what = "Bottom printed markings layer for circuit board manufacturing"
+
+[[type]]
+ext = "drl"
+name = "Drill file"
+what = "Hole positions and sizes for circuit board manufacturing"
+
+[[type]]
+ext = "dsn"
+name = "Specctra design"
+what = "A circuit board handed to an autorouter, also used by other programs"
+
+[[type]]
+ext = "uf2"
+name = "UF2 firmware"
+what = "Firmware copied onto a microcontroller board over USB"
+magic = ["5546320A"]
+
+[[type]]
+ext = "hex"
+name = "Hex firmware or data"
+what = "Often microcontroller firmware written as text"
+
+[[type]]
+ext = "elf"
+name = "ELF program"
+what = "A compiled program, often firmware or a Linux executable"
+magic = ["7F454C46"]
+
+# ---- Code
+
+[[type]]
+ext = "rs"
+name = "Rust source"
+what = "Program code in Rust"
+kind = "code"
+
+[[type]]
+ext = "py"
+name = "Python source"
+what = "Program code or a script in Python"
+kind = "code"
+
+[[type]]
+ext = "js"
+name = "JavaScript source"
+what = "Program code in JavaScript"
+kind = "code"
+
+[[type]]
+ext = "ts"
+name = "TypeScript source or video stream"
+what = "TypeScript program code; some video recordings also use it"
+kind = "code"
+
+[[type]]
+ext = "tsx"
+name = "TypeScript component"
+what = "TypeScript code for a user interface"
+kind = "code"
+
+[[type]]
+ext = "jsx"
+name = "JavaScript component"
+what = "JavaScript code for a user interface"
+kind = "code"
+
+[[type]]
+ext = "c"
+name = "C source"
+what = "Program code in C"
+kind = "code"
+
+[[type]]
+ext = "h"
+name = "C header"
+what = "Declarations for C or C-plus-plus code"
+kind = "code"
+
+[[type]]
+ext = "cpp"
+name = "C-plus-plus source"
+what = "Program code in C-plus-plus"
+kind = "code"
+
+[[type]]
+ext = "hpp"
+name = "C-plus-plus header"
+what = "Declarations for C-plus-plus code"
+kind = "code"
+
+[[type]]
+ext = "go"
+name = "Go source"
+what = "Program code in Go"
+kind = "code"
+
+[[type]]
+ext = "java"
+name = "Java source"
+what = "Program code in Java"
+kind = "code"
+
+[[type]]
+ext = "kt"
+name = "Kotlin source"
+what = "Program code in Kotlin"
+kind = "code"
+
+[[type]]
+ext = "sh"
+name = "Shell script"
+what = "Commands for a Unix shell"
+kind = "code"
+
+[[type]]
+ext = "bash"
+name = "Bash script"
+what = "Commands for the Bash shell"
+kind = "code"
+
+[[type]]
+ext = "zsh"
+name = "Zsh script"
+what = "Commands for the Zsh shell"
+kind = "code"
+
+[[type]]
+ext = "fish"
+name = "Fish script"
+what = "Commands for the Fish shell"
+kind = "code"
+
+[[type]]
+ext = "ps1"
+name = "PowerShell script"
+what = "Commands for Windows PowerShell"
+kind = "code"
+
+[[type]]
+ext = "bat"
+name = "Windows batch file"
+what = "Commands for the Windows command line"
+kind = "code"
+
+[[type]]
+ext = "cmd"
+name = "Windows command script"
+what = "Commands for the Windows command line"
+kind = "code"
+
+[[type]]
+ext = "lua"
+name = "Lua script"
+what = "Program code in Lua, often game mods"
+kind = "code"
+
+[[type]]
+ext = "rb"
+name = "Ruby source"
+what = "Program code in Ruby"
+kind = "code"
+
+[[type]]
+ext = "cs"
+name = "C-sharp source"
+what = "Program code in C-sharp"
+kind = "code"
+
+[[type]]
+ext = "swift"
+name = "Swift source"
+what = "Program code in Swift"
+kind = "code"
+
+[[type]]
+ext = "php"
+name = "PHP source"
+what = "Program code for web servers in PHP"
+kind = "code"
+
+[[type]]
+ext = "pl"
+name = "Perl or Prolog source"
+what = "Program code in Perl or Prolog"
+kind = "code"
+
+[[type]]
+ext = "r"
+name = "R script"
+what = "Statistics code in R"
+kind = "code"
+
+[[type]]
+ext = "scala"
+name = "Scala source"
+what = "Program code in Scala"
+kind = "code"
+
+[[type]]
+ext = "dart"
+name = "Dart source"
+what = "Program code in Dart"
+kind = "code"
+
+[[type]]
+ext = "m"
+name = "MATLAB or Objective-C source"
+what = "Program code in MATLAB or Objective-C"
+kind = "code"
+
+[[type]]
+ext = "asm"
+name = "Assembly source"
+what = "Low level program code"
+kind = "code"
+
+[[type]]
+ext = "s"
+name = "Assembly source"
+what = "Low level program code"
+kind = "code"
+
+[[type]]
+ext = "sql"
+name = "SQL script"
+what = "Database queries and table definitions"
+kind = "code"
+
+[[type]]
+ext = "css"
+name = "Style sheet"
+what = "Looks of a web page"
+kind = "code"
+
+[[type]]
+ext = "scss"
+name = "Sass style sheet"
+what = "Looks of a web page, written in Sass"
+kind = "code"
+
+[[type]]
+ext = "vue"
+name = "Vue component"
+what = "A piece of a web app built with Vue"
+kind = "code"
+
+[[type]]
+ext = "svelte"
+name = "Svelte component"
+what = "A piece of a web app built with Svelte"
+kind = "code"
+
+[[type]]
+ext = "zig"
+name = "Zig source"
+what = "Program code in Zig"
+kind = "code"
+
+[[type]]
+ext = "nim"
+name = "Nim source"
+what = "Program code in Nim"
+kind = "code"
+
+[[type]]
+ext = "ex"
+name = "Elixir source"
+what = "Program code in Elixir"
+kind = "code"
+
+[[type]]
+ext = "exs"
+name = "Elixir script"
+what = "A script in Elixir"
+kind = "code"
+
+[[type]]
+ext = "erl"
+name = "Erlang source"
+what = "Program code in Erlang"
+kind = "code"
+
+[[type]]
+ext = "hs"
+name = "Haskell source"
+what = "Program code in Haskell"
+kind = "code"
+
+[[type]]
+ext = "clj"
+name = "Clojure source"
+what = "Program code in Clojure"
+kind = "code"
+
+[[type]]
+ext = "ml"
+name = "OCaml source"
+what = "Program code in OCaml"
+kind = "code"
+
+[[type]]
+ext = "jl"
+name = "Julia source"
+what = "Program code in Julia"
+kind = "code"
+
+[[type]]
+ext = "ino"
+name = "Arduino sketch"
+what = "Program code for an Arduino board"
+kind = "code"
+
+[[type]]
+ext = "vhdl"
+name = "VHDL source"
+what = "A hardware description for chips and FPGAs"
+kind = "code"
+
+[[type]]
+ext = "sv"
+name = "SystemVerilog source"
+what = "A hardware description for chips and FPGAs"
+kind = "code"
+
+[[type]]
+ext = "v"
+name = "Verilog or V source"
+what = "A hardware description, or program code in V"
+kind = "code"
+
+[[type]]
+ext = "gd"
+name = "Godot script"
+what = "Game code for the Godot engine"
+kind = "code"
+
+[[type]]
+ext = "ipynb"
+name = "Jupyter notebook"
+what = "Code with its results and notes, used in data work"
+kind = "code"
+
+[[type]]
+ext = "cmake"
+name = "CMake script"
+what = "Build settings for CMake"
+kind = "code"
+
+[[type]]
+ext = "gradle"
+name = "Gradle build script"
+what = "Build settings for Gradle"
+kind = "code"
+
+# ---- Data, settings, logs, fonts
+
+[[type]]
+ext = "json"
+name = "JSON data"
+what = "Structured data or settings as text"
+kind = "data/config"
+
+[[type]]
+ext = "toml"
+name = "TOML settings"
+what = "Settings as text"
+kind = "data/config"
+
+[[type]]
+ext = "yaml"
+name = "YAML settings"
+what = "Settings or structured data as text"
+kind = "data/config"
+
+[[type]]
+ext = "yml"
+name = "YAML settings"
+what = "Settings or structured data as text"
+kind = "data/config"
+
+[[type]]
+ext = "xml"
+name = "XML data"
+what = "Structured data as text"
+kind = "data/config"
+
+[[type]]
+ext = "ini"
+name = "INI settings"
+what = "Program settings as text"
+kind = "data/config"
+
+[[type]]
+ext = "cfg"
+name = "Settings file"
+what = "Program settings"
+kind = "data/config"
+
+[[type]]
+ext = "conf"
+name = "Settings file"
+what = "Program settings"
+kind = "data/config"
+
+[[type]]
+ext = "db"
+name = "Database"
+what = "A database kept in one file"
+kind = "data/database"
+
+[[type]]
+ext = "sqlite"
+name = "SQLite database"
+what = "A SQLite database"
+kind = "data/database"
+magic = ["53514C69746520666F726D6174203300"]
+
+[[type]]
+ext = "sqlite3"
+name = "SQLite database"
+what = "A SQLite database"
+kind = "data/database"
+magic = ["53514C69746520666F726D6174203300"]
+
+[[type]]
+ext = "log"
+name = "Log"
+what = "A running record written by a program"
+kind = "log"
+
+[[type]]
+ext = "ttf"
+name = "TrueType font"
+what = "A typeface to install"
+kind = "font"
+magic = ["0001000000", "74727565"]
+
+[[type]]
+ext = "otf"
+name = "OpenType font"
+what = "A typeface to install"
+kind = "font"
+magic = ["4F54544F", "0001000000"]
+
+[[type]]
+ext = "woff"
+name = "Web font"
+what = "A typeface for web pages"
+kind = "font"
+magic = ["774F4646"]
+
+[[type]]
+ext = "woff2"
+name = "Web font"
+what = "A typeface for web pages"
+kind = "font"
+magic = ["774F4632"]
+
+[[type]]
+ext = "parquet"
+name = "Parquet data"
+what = "A table for data analysis, stored by column"
+magic = ["50415231"]
+
+[[type]]
+ext = "h5"
+name = "HDF5 data"
+what = "Large scientific data sets"
+magic = ["894844460D0A1A0A"]
+
+[[type]]
+ext = "hdf5"
+name = "HDF5 data"
+what = "Large scientific data sets"
+magic = ["894844460D0A1A0A"]
+
+[[type]]
+ext = "npy"
+name = "NumPy array"
+what = "Numbers saved from Python"
+magic = ["934E554D5059"]
+
+[[type]]
+ext = "gpx"
+name = "GPS track"
+what = "A recorded or planned route"
+
+[[type]]
+ext = "kml"
+name = "Map places"
+what = "Places and routes for Google Earth and maps"
+
+[[type]]
+ext = "fit"
+name = "Activity recording"
+what = "A workout from a fitness watch or bike computer"
+
+[[type]]
+ext = "torrent"
+name = "Torrent"
+what = "Directions for downloading something with BitTorrent"
+
+[[type]]
+ext = "dat"
+name = "Data file"
+what = "Data whose meaning depends on the program that wrote it"
+
+[[type]]
+ext = "bin"
+name = "Binary file"
+what = "Raw data whose meaning depends on the program that wrote it"
+
+[[type]]
+ext = "bak"
+name = "Backup copy"
+what = "An earlier copy of another file"
+
+# ---- Installers and libraries
+
+[[type]]
+ext = "exe"
+name = "Windows program"
+what = "A Windows program or installer"
+kind = "software/installer"
+magic = ["4D5A"]
+
+[[type]]
+ext = "msi"
+name = "Windows installer"
+what = "An installation package for Windows"
+kind = "software/installer"
+magic = ["D0CF11E0A1B11AE1"]
+
+[[type]]
+ext = "msix"
+name = "Windows app package"
+what = "An app package for Windows"
+kind = "software/installer"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "appx"
+name = "Windows app package"
+what = "An app package for Windows"
+kind = "software/installer"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "deb"
+name = "Debian package"
+what = "A program package for Debian and Ubuntu"
+kind = "software/installer"
+magic = ["213C617263683E0A"]
+
+[[type]]
+ext = "rpm"
+name = "RPM package"
+what = "A program package for Fedora and similar"
+kind = "software/installer"
+magic = ["EDABEEDB"]
+
+[[type]]
+ext = "appimage"
+name = "AppImage"
+what = "A Linux program in a single file"
+kind = "software/installer"
+magic = ["7F454C46"]
+
+[[type]]
+ext = "flatpakref"
+name = "Flatpak reference"
+what = "A link that installs a Flatpak app"
+kind = "software/installer"
+
+[[type]]
+ext = "flatpak"
+name = "Flatpak bundle"
+what = "A Flatpak app in a single file"
+kind = "software/installer"
+
+[[type]]
+ext = "snap"
+name = "Snap package"
+what = "A program package for Linux"
+kind = "software/installer"
+magic = ["68737173"]
+
+[[type]]
+ext = "dmg"
+name = "Mac disk image"
+what = "A disk image used to install Mac programs"
+kind = "software/installer"
+
+[[type]]
+ext = "apk"
+name = "Android app"
+what = "An app package for Android"
+kind = "software/installer"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "ipa"
+name = "iPhone app"
+what = "An app package for iPhone and iPad"
+kind = "software/installer"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "vsix"
+name = "Editor extension"
+what = "An extension for Visual Studio or Visual Studio Code"
+kind = "software/installer"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "xpi"
+name = "Firefox add-on"
+what = "An add-on for Firefox"
+kind = "software/installer"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "crx"
+name = "Chrome extension"
+what = "An extension for Chrome and similar browsers"
+kind = "software/installer"
+magic = ["43723234"]
+
+[[type]]
+ext = "pkg"
+name = "Package"
+what = "An installer on a Mac; other systems use it differently"
+
+[[type]]
+ext = "run"
+name = "Self-running file"
+what = "Often a Linux installer script with its files inside"
+
+[[type]]
+ext = "jar"
+name = "Java archive"
+what = "A Java program or library"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "dll"
+name = "Windows library"
+what = "Code shared by Windows programs"
+kind = "software/library"
+magic = ["4D5A"]
+
+[[type]]
+ext = "so"
+name = "Shared library"
+what = "Code shared by Linux programs"
+kind = "software/library"
+
+[[type]]
+ext = "a"
+name = "Static library"
+what = "Compiled code to build into programs"
+kind = "software/library"
+
+[[type]]
+ext = "lib"
+name = "Library"
+what = "Compiled code to build into programs"
+kind = "software/library"
+
+[[type]]
+ext = "dylib"
+name = "Mac library"
+what = "Code shared by Mac programs"
+kind = "software/library"
+
+[[type]]
+ext = "whl"
+name = "Python package"
+what = "A ready-built Python package"
+kind = "software/library"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "gem"
+name = "Ruby package"
+what = "A packaged Ruby library"
+kind = "software/library"
+
+[[type]]
+ext = "crate"
+name = "Rust package"
+what = "A packaged Rust library"
+kind = "software/library"
+magic = ["1F8B"]
+
+[[type]]
+ext = "nupkg"
+name = "NuGet package"
+what = "A packaged .NET library"
+kind = "software/library"
+magic = ["504B0304", "504B0506"]
+
+[[type]]
+ext = "wasm"
+name = "WebAssembly module"
+what = "Compiled code that runs in browsers and other hosts"
+magic = ["0061736D"]
+
+# ---- Game saves
+
+[[type]]
+ext = "sl2"
+name = "FromSoftware save"
+what = "The save file of Dark Souls, Elden Ring and related games"
+kind = "game/save"
+
+[[type]]
+ext = "srm"
+name = "Emulator battery save"
+what = "The saved game of a cartridge game played in an emulator"
+kind = "game/save"
+
+[[type]]
+ext = "dsv"
+name = "DeSmuME save or delimited text"
+what = "A Nintendo DS saved game from DeSmuME; also a table as plain text"
+
+[[type]]
+ext = "ess"
+name = "Bethesda save"
+what = "A saved game from Skyrim or Oblivion"
+kind = "game/save"
+
+[[type]]
+ext = "fos"
+name = "Fallout save"
+what = "A saved game from Fallout 3 or New Vegas"
+kind = "game/save"
+
+[[type]]
+ext = "sav"
+name = "Saved game or data"
+what = "Usually a saved game; some other programs use it too"
+
+[[type]]
+ext = "state"
+name = "Saved state"
+what = "A snapshot from an emulator or another program"
+
+[[type]]
+ext = "mcr"
+name = "Memory card or game world"
+what = "A PlayStation memory card, or an old Minecraft world region"
+
+[[type]]
+ext = "mca"
+name = "Minecraft region"
+what = "Part of a Minecraft world"
+kind = "game/data"
+
+# ---- Game dumps and ROMs
+
+[[type]]
+ext = "nes"
+name = "NES ROM"
+what = "A Nintendo Entertainment System cartridge dump"
+kind = "game/disc-dump"
+magic = ["4E45531A"]
+
+[[type]]
+ext = "sfc"
+name = "Super Nintendo ROM"
+what = "A Super Nintendo cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "smc"
+name = "Super Nintendo ROM"
+what = "A Super Nintendo cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "gb"
+name = "Game Boy ROM"
+what = "A Game Boy cartridge dump"
+kind = "game/disc-dump"
+magic = ["CEED6666"]
+offset = 260
+
+[[type]]
+ext = "gbc"
+name = "Game Boy Color ROM"
+what = "A Game Boy Color cartridge dump"
+kind = "game/disc-dump"
+magic = ["CEED6666"]
+offset = 260
+
+[[type]]
+ext = "gba"
+name = "Game Boy Advance ROM"
+what = "A Game Boy Advance cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "n64"
+name = "Nintendo 64 ROM"
+what = "A Nintendo 64 cartridge dump"
+kind = "game/disc-dump"
+magic = ["40123780", "80371240", "37804012"]
+
+[[type]]
+ext = "z64"
+name = "Nintendo 64 ROM"
+what = "A Nintendo 64 cartridge dump"
+kind = "game/disc-dump"
+magic = ["80371240"]
+
+[[type]]
+ext = "v64"
+name = "Nintendo 64 ROM"
+what = "A Nintendo 64 cartridge dump"
+kind = "game/disc-dump"
+magic = ["37804012"]
+
+[[type]]
+ext = "nds"
+name = "Nintendo DS ROM"
+what = "A Nintendo DS cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "cia"
+name = "Nintendo 3DS title"
+what = "An installable Nintendo 3DS game or program"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "gen"
+name = "Sega Genesis ROM or generated file"
+what = "A Sega Genesis cartridge dump; some programs use it for generated files"
+
+[[type]]
+ext = "sms"
+name = "Master System ROM"
+what = "A Sega Master System cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "gg"
+name = "Game Gear ROM"
+what = "A Sega Game Gear cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "pce"
+name = "PC Engine ROM"
+what = "A PC Engine or TurboGrafx cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "a26"
+name = "Atari 2600 ROM"
+what = "An Atari 2600 cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "a78"
+name = "Atari 7800 ROM"
+what = "An Atari 7800 cartridge dump"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "lnx"
+name = "Atari Lynx ROM"
+what = "An Atari Lynx cartridge dump"
+kind = "game/disc-dump"
+magic = ["4C594E58"]
+
+[[type]]
+ext = "nsp"
+name = "Switch package"
+what = "A Nintendo Switch game package"
+kind = "game/disc-dump"
+magic = ["50465330"]
+
+[[type]]
+ext = "xci"
+name = "Switch cartridge dump"
+what = "A Nintendo Switch cartridge dump"
+kind = "game/disc-dump"
+magic = ["48454144"]
+offset = 256
+
+[[type]]
+ext = "gcm"
+name = "GameCube disc dump"
+what = "A copy of a GameCube disc"
+kind = "game/disc-dump"
+magic = ["C2339F3D"]
+offset = 28
+
+[[type]]
+ext = "gcz"
+name = "Compressed GameCube or Wii disc"
+what = "A compressed disc copy used by the Dolphin emulator"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "wia"
+name = "Compressed Wii disc"
+what = "A compressed Wii or GameCube disc copy"
+kind = "game/disc-dump"
+magic = ["57494101"]
+
+[[type]]
+ext = "rvz"
+name = "Dolphin disc image"
+what = "A compressed GameCube or Wii disc copy used by Dolphin"
+kind = "game/disc-dump"
+magic = ["52565A01"]
+
+[[type]]
+ext = "wbfs"
+name = "Wii disc dump"
+what = "A copy of a Wii disc"
+kind = "game/disc-dump"
+magic = ["57424653"]
+
+[[type]]
+ext = "wbf1"
+name = "Wii disc dump (part)"
+what = "A further part of a split Wii disc copy"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "nkit"
+name = "Trimmed disc dump"
+what = "A GameCube or Wii disc copy shrunk by NKit"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "wud"
+name = "Wii U disc dump"
+what = "A copy of a Wii U disc"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "wux"
+name = "Compressed Wii U disc dump"
+what = "A compressed copy of a Wii U disc"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "wua"
+name = "Wii U game archive"
+what = "A Wii U game packed for the Cemu emulator"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "cso"
+name = "Compressed disc image"
+what = "A compressed PlayStation Portable or PlayStation 2 disc copy"
+kind = "game/disc-dump"
+magic = ["4349534F"]
+
+[[type]]
+ext = "chd"
+name = "CHD disc image"
+what = "A compressed disc or drive copy used by emulators"
+kind = "game/disc-dump"
+magic = ["4D436F6D70724844"]
+
+[[type]]
+ext = "gdi"
+name = "Dreamcast disc layout"
+what = "The track list of a Dreamcast disc copy"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "cdi"
+name = "Disc image"
+what = "A disc copy in the DiscJuggler format, common for Dreamcast"
+kind = "game/disc-dump"
+
+[[type]]
+ext = "pbp"
+name = "PSP package"
+what = "A game or program package for PlayStation Portable"
+kind = "game/disc-dump"
+magic = ["00504250"]
+
+# ---- Game data
+
+[[type]]
+ext = "dcx"
+name = "FromSoftware compressed data"
+what = "Compressed game data from FromSoftware games"
+kind = "game/data"
+magic = ["44435800"]
+
+[[type]]
+ext = "bdt"
+name = "FromSoftware data archive"
+what = "Game data from FromSoftware games"
+kind = "game/data"
+
+[[type]]
+ext = "bnd"
+name = "FromSoftware bundle"
+what = "Bundled game data from FromSoftware games"
+kind = "game/data"
+
+[[type]]
+ext = "tpfbdt"
+name = "FromSoftware texture archive"
+what = "Game textures from FromSoftware games"
+kind = "game/data"
+
+[[type]]
+ext = "hkxbdt"
+name = "FromSoftware collision archive"
+what = "Game physics data from FromSoftware games"
+kind = "game/data"
+
+[[type]]
+ext = "fsb"
+name = "FMOD sound bank"
+what = "Game sounds"
+kind = "game/data"
+magic = ["46534235", "46534234"]
+
+[[type]]
+ext = "rom"
+name = "ROM image"
+what = "A raw memory image, often an old game or firmware"
+
+[[type]]
+ext = "wad"
+name = "Game data package"
+what = "Levels or channels, for example from Doom or the Wii"
+
+[[type]]
+ext = "pak"
+name = "Game or program data package"
+what = "Data packed together by a game or program"
+
+[[type]]
+ext = "vpk"
+name = "Valve or PS Vita package"
+what = "Game data from Valve, or a PlayStation Vita package"

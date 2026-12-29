@@ -14,6 +14,7 @@ pub mod coverage;
 pub mod deny;
 pub mod domains;
 pub mod feed;
+pub mod filetypes;
 pub mod ghrepo;
 pub mod home;
 pub mod leftout;
@@ -493,7 +494,7 @@ pub fn cmd_scan(
                     };
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    let o = ruleset.classify(&src, &name, &ext);
+                    let o = ruleset.classify_file(filetypes::builtin(), &src, &name, &ext, path);
                     let mut tags = o.tags;
                     add_auto_tags(&mut tags, &src, &m);
                     let (kind, by, status) = match (&o.kind, &o.kind_rule) {
