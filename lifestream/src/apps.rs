@@ -45,7 +45,13 @@ pub fn system_run(argv: &[&str]) -> std::io::Result<Ran> {
     panic!("a test tried to run a real command: {argv:?}");
     #[cfg(not(test))]
     {
-        let o = std::process::Command::new(argv[0]).args(&argv[1..]).env("LC_ALL", "C").env("LANGUAGE", "C").stdin(std::process::Stdio::null()).output()?;
+        use std::process::{Command, Stdio};
+        // `gio open` starts Steam, which would keep our pipes open for as long as it runs: it gets none
+        if argv[0] == "gio" {
+            let s = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+            return Ok(Ran { code: s.code(), ..Default::default() });
+        }
+        let o = Command::new(argv[0]).args(&argv[1..]).env("LC_ALL", "C").env("LANGUAGE", "C").stdin(Stdio::null()).output()?;
         Ok(Ran { code: o.status.code(), out: String::from_utf8_lossy(&o.stdout).into_owned(), err: String::from_utf8_lossy(&o.stderr).into_owned() })
     }
 }
@@ -419,8 +425,9 @@ fn owner_of(env: &Env, path: &Path) -> Result<String> {
     }
 }
 
-/// Refuse if any of these is essential, required, important, protected, or part of what the computer stands on.
-fn check_protected(env: &Env, names: &[&str]) -> Result<()> {
+/// Refuse if any of these is essential, required, important, protected, or part of what the computer stands on. Returns
+/// each installed copy under a name `dpkg` cannot mistake (a library may be installed for two architectures).
+fn check_protected(env: &Env, names: &[&str]) -> Result<Vec<String>> {
     let named: Vec<String> = names.iter().filter(|n| protected_package(n)).map(|n| n.to_string()).collect();
     if !named.is_empty() {
         return refuse(format!("Removing it would take away part of your system ({}), so Hestia will not", some_names(named.iter())));
@@ -428,11 +435,14 @@ fn check_protected(env: &Env, names: &[&str]) -> Result<()> {
     let argv: Vec<&str> = [&["dpkg-query", "-W", "-f=${Package}\\t${Architecture}\\t${Essential}\\t${Priority}\\t${Protected}\\t${Important}\\n"], names].concat();
     let out = query(env, &argv, APT_UNREADABLE)?;
     let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    let mut exact = Vec::new();
     for n in names {
+        let copies = rows.iter().filter(|r| r.len() == 6 && r[0] == base_name(n)).count();
         let (name, arch) = n.split_once(':').map_or((*n, None), |(a, b)| (a, Some(b)));
         let mut found = false;
         for r in rows.iter().filter(|r| r.len() == 6 && r[0] == name && arch.is_none_or(|a| a == r[1])) {
             found = true;
+            exact.push(if copies > 1 { format!("{name}:{}", r[1]) } else { n.to_string() });
             if r[2] == "yes" || matches!(r[3], "required" | "important") || r[4] == "yes" || r[5] == "yes" {
                 return refuse(format!("The system marks {name} as something it needs, so Hestia will not remove it"));
             }
@@ -441,7 +451,7 @@ fn check_protected(env: &Env, names: &[&str]) -> Result<()> {
             return refuse(APT_UNREADABLE);
         }
     }
-    Ok(())
+    Ok(exact)
 }
 
 /// The visible applications these packages put in the menu, other than the one asked about.
@@ -490,8 +500,8 @@ fn plan_apt(env: &Env, p: &mut Plan, e: &Entry) -> Result<()> {
     if exact.keys().map(String::as_str).collect::<BTreeSet<_>>() != names.iter().copied().collect() {
         return refuse("Removing it would take more than the app and what only it used, so Hestia will not");
     }
-    check_protected(env, &names)?;
-    let (files, others) = other_apps(env, &names, &e.path)?;
+    let installed = check_protected(env, &names)?;
+    let (files, others) = other_apps(env, &installed.iter().map(String::as_str).collect::<Vec<_>>(), &e.path)?;
     if !others.is_empty() {
         p.warnings.push(format!("This also removes these applications: {}", some_names(others.iter())));
     }
