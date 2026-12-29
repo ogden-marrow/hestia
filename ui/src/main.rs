@@ -7,6 +7,7 @@ mod appview;
 mod nav;
 mod treeview;
 mod models_ui;
+mod survey_ui;
 mod uninstall;
 mod types_ui;
 mod update;
@@ -57,6 +58,7 @@ enum Pane {
     Folders,
     Questions,
     System,
+    Survey,
     Ask,
     History,
     Files,
@@ -98,6 +100,8 @@ struct State {
     pulls: models_ui::Pulls,
     tform: types_ui::Shared,
     un: uninstall::Shared,
+    sv: survey_ui::Shared,
+    sv_all: std::collections::HashSet<String>,
     un_pick: bool,
     ts_ext: TextEdit,
     ts_name: TextEdit,
@@ -292,7 +296,7 @@ impl State {
         let suggestions = bundle::load_cache(&dir);
         let mut s = State {
             design: Design::default(), recs, total: 0, auth: None, auth_inbox: Default::default(), auth_pid: Default::default(), flow_return: None, account_user: None, dom_sel: 0, dom_edit: Default::default(), d_name: TextEdit::new(""), d_desc: TextEdit::new(""), d_kinds: TextEdit::new(""), d_folder: TextEdit::new(""), d_new: TextEdit::new(""), domains: lifestream::domains::load(Some(&home_repo().join("domains"))).unwrap_or_else(|_| lifestream::domains::defaults()), stream,
-            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), tform: types_ui::new_form(), un: Default::default(), un_pick: false, ts_ext: TextEdit::new(""), ts_name: TextEdit::new(""), ts_what: TextEdit::new(""), ts_kind: TextEdit::new(""), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_view: 0, feed_limit: 150, feed_err: None, feed_sel: None, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
+            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), tform: types_ui::new_form(), un: Default::default(), sv: Default::default(), sv_all: Default::default(), un_pick: false, ts_ext: TextEdit::new(""), ts_name: TextEdit::new(""), ts_what: TextEdit::new(""), ts_kind: TextEdit::new(""), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_view: 0, feed_limit: 150, feed_err: None, feed_sel: None, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
             pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], uncovered: vec![], repo_size: None, backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
             tree: lifestream::tree::Tree::default(), tree_path: PathBuf::new(), tsel: 0, tplan: None, confirm_move: false, last_filed: 0, undo_lines: vec![], undo_inbox: Default::default(),
             f_path: TextEdit::new(""), f_kind: TextEdit::new(""), f_tag: TextEdit::new(""), f_name: TextEdit::new(""), f_year: false, f_new: TextEdit::new(""), r_kind: TextEdit::new(""), f_inbox: TextEdit::new(""), f_root: TextEdit::new(""), f_cap: TextEdit::new(""), mach: vec![], mcat: 0, mit: 0,
@@ -536,6 +540,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panes: Vec<El> = match s.pane {
         Pane::Questions => questions::panels(s),
         Pane::System => vec![system_panel(s)],
+        Pane::Survey => vec![survey_ui::panel(s)],
         Pane::Today => vec![today::panel(s)],
         Pane::Settings => prefs::panels(s),
         Pane::Machine => machine::panels(s),
@@ -863,6 +868,7 @@ fn scene(s: &mut State, pane: Pane) {
         Pane::History => s.reload_repo(),
         Pane::Files => s.open_files(),
         Pane::Machine => s.reload_machine(),
+        Pane::Survey => s.survey_load(),
         Pane::Ask => { s.ask.text = "fi".into(); for a in s.apps.iter().take(40) { let _ = s.icons.app_icon(&a.path, 30.0).wait(); } }
         _ => {}
     }
@@ -886,6 +892,7 @@ fn main() {
             ("folders-select", |s| { let h = files::home(); s.tree_open.insert(h.join("Documents")); s.tree_open.insert(h.join("Documents/Taxes")); s.reload_tree(); s.tree_multi = Some(vec![h.join("Documents/notes.txt"), h.join("Documents/lease-renewal.pdf")]); scene(s, Pane::Folders) }),
             ("apps", |s| { if std::env::var("HESTIA_FIXTURE").is_ok() { s.library = fixture::apps(); } wait_icons(s); scene(s, Pane::Apps) }),
             ("apps-uninstall", |s| { if std::env::var("HESTIA_FIXTURE").is_ok() { s.library = fixture::apps(); *s.un.lock().unwrap() = Some(uninstall::Un { id: "gimp.desktop".into(), full: true, plan: uninstall::parse_plan(r#"{"name":"Image Editor","source":"apt","removable":true,"refusal":null,"action":"apt_purge","packages":[{"name":"gimp","version":"3.0.2-1"},{"name":"gimp-data","version":"3.0.2-1"}],"data":[{"path":"~/.config/GIMP","kind":"config","bytes":1048576,"size_complete":true,"fate":"trash","why":"the app's own folder","saves":false},{"path":"~/.cache/gimp","kind":"cache","bytes":73400320,"size_complete":true,"fate":"delete","why":"the app's own folder","saves":false},{"path":"~/Pictures/Gimp","kind":"data","bytes":5242880,"size_complete":true,"fate":"keep","why":"one of your own folders","saves":false}],"needs_admin":true,"reinstall":"sudo apt install gimp","warnings":["Close it first. Things you made with it (notes, projects) may be in these folders: they go to the Trash, where you can get them back"],"digest":"d"}"#), ..Default::default() }); } wait_icons(s); scene(s, Pane::Apps) }),
+            ("survey", |s| { if std::env::var("HESTIA_FIXTURE").is_ok() { *s.sv.lock().unwrap() = survey_ui::parse_cache(r#"{"at":"2026-12-29T10:00:00Z","areas":[{"path":"Projects","class":"uncovered","bytes":9000000000,"why":"Not on any list, and too big to add as settings","suggest":false},{"path":".config/htop","class":"uncovered","bytes":1204,"why":"Settings that are not backed up yet, small enough to add","suggest":true},{"path":".local/share/Steam","class":"bulk","bytes":712000000000,"why":"Games: large data that is not backed up; only its size is looked at","suggest":false},{"path":".ssh","class":"private","bytes":null,"why":"Private: it can hold keys, sign-ins or passwords, so Hestia never opens or backs it up","suggest":false},{"path":".bashrc","class":"backed_up","bytes":3100,"why":"On the backup list","suggest":false}],"summary":{"partial":false,"installed":{"packages":2100,"snaps":14,"flatpaks":3}}}"#).unwrap(); } scene(s, Pane::Survey) }),
             ("apps-games", |s| { if std::env::var("HESTIA_FIXTURE").is_ok() { s.library = fixture::apps(); } s.app_show = 1; wait_icons(s); scene(s, Pane::Apps) }),
             ("questions", |s| scene(s, Pane::Questions)),
             ("time", |s| scene(s, Pane::Time)),
