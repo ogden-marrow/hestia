@@ -5,21 +5,41 @@
 # keyrings, browser profiles, mail, online accounts) are never copied.
 set -euo pipefail
 dir="${1:?usage: capture.sh <capture-dir>}"
+libexec="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$dir"
+. "$libexec/layers.sh"
+osrel="$(hestia_os_release)"
+unset ID ID_LIKE PRETTY_NAME
+. "$osrel"
 
-echo "capture: $(. /etc/os-release && echo "$PRETTY_NAME")"
+echo "capture: ${PRETTY_NAME:-this system}"
 
 # --- packages -------------------------------------------------------------
-apt-mark showmanual | sort > apt-manual.txt
+# What the person asked for, not the dependencies: apt-manual.txt on apt computers, dnf-user.txt on dnf computers.
+if [ "$(hestia_pm)" = dnf ]; then
+  pkglist=dnf-user.txt
+  # -C: never refresh repository metadata (no network). If dnf fails, the capture fails, as with apt.
+  asked="$(dnf -C repoquery --userinstalled --queryformat '%{name}\n')"
+  while IFS= read -r n; do
+    if hestia_name_ok dnf "$n"; then printf '%s\n' "$n"; fi
+  done <<< "$asked" | sort -u > "$pkglist"
+else
+  pkglist=apt-manual.txt
+  apt-mark showmanual | sort > "$pkglist"
+fi
 
-# Snap apps only; skip bases/runtimes that snapd pulls in automatically.
-snap list 2>/dev/null | awk 'NR>1' | while read -r name _ver _rev track _pub notes; do
-  case "$name" in
-    bare|core*|snapd|gnome-*|gtk-common-themes|mesa-*|ffmpeg-*|gaming-graphics-*|prompting-client|desktop-security-center) continue ;;
-  esac
-  flag=""; [[ "$notes" == *classic* ]] && flag=" --classic"
-  echo "$name ${track%%/*}$flag"
-done | sort > snap.txt
+# Snap apps only; skip bases/runtimes that snapd pulls in automatically. A computer without snap has an empty list.
+if command -v snap >/dev/null 2>&1; then
+  snap list 2>/dev/null | awk 'NR>1' | while read -r name _ver _rev track _pub notes; do
+    case "$name" in
+      bare|core*|snapd|gnome-*|gtk-common-themes|mesa-*|ffmpeg-*|gaming-graphics-*|prompting-client|desktop-security-center) continue ;;
+    esac
+    flag=""; [[ "$notes" == *classic* ]] && flag=" --classic"
+    echo "$name ${track%%/*}$flag"
+  done | sort > snap.txt
+else
+  : > snap.txt
+fi
 
 flatpak list --app --columns=application,origin 2>/dev/null | sort > flatpak.txt || : > flatpak.txt
 { find ~/.cargo/bin -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null || true; } | grep -Ev '^(cargo|cargo-.*|clippy-driver|rls|rust-.*|rustc|rustdoc|rustfmt|rustup)$' | sort > cargo-bins.txt || : > cargo-bins.txt
@@ -30,16 +50,17 @@ docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | sort > docker-im
 # belong to the release, so they are not captured (restoring one onto another release would break apt).
 rm -f apt-sources/*.list apt-sources/*.sources
 srcdir="${HESTIA_APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
-for f in "$srcdir"/*.list "$srcdir"/*.sources; do
-  case "${f##*/}" in ubuntu.sources|debian.sources) continue ;; esac
-  [ -e "$f" ] && cp "$f" apt-sources/
-done
+if [ "$pkglist" = apt-manual.txt ]; then
+  for f in "$srcdir"/*.list "$srcdir"/*.sources; do
+    case "${f##*/}" in ubuntu.sources|debian.sources) continue ;; esac
+    [ -e "$f" ] && cp "$f" apt-sources/
+  done
+fi
 
 # --- GNOME / dconf ---------------------------------------------------------
 # Only an allowlist of sections is kept (see dconf-filter.sh): `dconf dump /` also holds recent documents,
 # last-used folders, clock locations and account data, which are private and not settings.
 # timestamps change by themselves and say nothing about your settings
-libexec="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 { dconf dump / 2>/dev/null || true; } | { grep -vE '(^|-)timestamp=' || true; } | "$libexec/dconf-filter.sh" > dconf.ini
 
 # --- dotfiles and config, from capture-paths.txt --------------------------
@@ -171,7 +192,7 @@ left_out_end
 
 # --- identity & hardware notes --------------------------------------------
 {
-  echo "os: $(. /etc/os-release && echo "$PRETTY_NAME")"
+  echo "os: ${PRETTY_NAME:-}"
   echo "kernel: $(uname -r)"
   echo "desktop: ${XDG_CURRENT_DESKTOP:-?} / ${XDG_SESSION_TYPE:-?}"
   echo "hardware: $(hostnamectl 2>/dev/null | awk -F': *' '/Hardware (Vendor|Model)/{printf "%s ", $2}')"
@@ -181,4 +202,4 @@ left_out_end
 # Secrets: this script copies, it does not judge. watch.sh runs the one shared scanner (lifestream secret-scan)
 # over everything copied before anything is committed, and withholds any file that looks sensitive.
 
-echo "done. $(wc -l < apt-manual.txt) apt, $(wc -l < snap.txt) snap, $(wc -l < flatpak.txt) flatpak, $(wc -l < dconf.ini) dconf lines"
+echo "done. $(wc -l < "$pkglist") ${pkglist%%-*}, $(wc -l < snap.txt) snap, $(wc -l < flatpak.txt) flatpak, $(wc -l < dconf.ini) dconf lines"

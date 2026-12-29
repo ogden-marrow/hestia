@@ -13,7 +13,7 @@ software engineering and data, plus one folder per computer I own.\n\n\
 ```\n\
 domains/        what each part of my computer is for (edit in Hestia, Settings, Domains)\n\
 machines/       one fingerprint per computer\n\
-applications/   what runs where and how it is set up, by operating system\n\
+applications/   how computers are set up: shared/ for all, linux/<system>/ for one kind, linux/<system>/<version>/ captured\n\
 manifest/       what must never be read, and what is backed up where\n\
 tree.toml       where each kind of file is filed\n\
 hestia/         the Hestia app itself, as a submodule\n\

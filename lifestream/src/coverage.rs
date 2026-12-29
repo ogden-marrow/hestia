@@ -108,8 +108,8 @@ const TABLE: &[Entry] = &[
 ];
 
 /// Captured by `capture.sh` itself on every run, whatever the list says (not home paths): counted as covered when this
-/// computer has the program that makes them (GNOME settings via dconf, the installed package list via dpkg).
-const ALWAYS: &[(&str, Kind)] = &[("dconf", Desktop), ("dpkg", Packages)];
+/// computer has a program that makes them (GNOME settings via dconf, the installed package list via apt/dpkg or dnf).
+const ALWAYS: &[(&[&str], Kind)] = &[(&["dconf"], Desktop), (&["dpkg", "dnf"], Packages)];
 
 /// (a place, the place it duplicates): the first that exists is the one looked at.
 const SAME_AS_ABOVE: &[(&str, &str)] = &[
@@ -291,7 +291,7 @@ fn scan_table(w: &Where, table: &[Entry], list: &[String]) -> Report {
             r.items.push(Item { path: en.path.into(), why: en.why.into(), kind: en.kind, safe: !l.refused_inside, covered: false });
         }
     }
-    r.covered += ALWAYS.iter().filter(|(prog, _)| installed(w, prog)).count();
+    r.covered += ALWAYS.iter().filter(|(progs, _)| progs.iter().any(|p| installed(w, p))).count();
     r
 }
 
@@ -485,6 +485,11 @@ mod tests {
         assert_eq!(paths(&r), [".local/share/Steam/steamapps/libraryfolders.vdf"]);
         assert_eq!(r.items[0].kind, Games);
         assert_eq!(r.covered, 1 + 2, "fonts, dconf and the package list");
+        // a dnf computer's list counts too, and a computer with both still has one package list
+        fs::write(w.home.join("stub-bin/dnf"), "").unwrap();
+        assert_eq!(scan(&w).covered, 1 + 2);
+        fs::remove_file(w.home.join("stub-bin/dpkg")).unwrap();
+        assert_eq!(scan(&w).covered, 1 + 2);
     }
 
     #[test]

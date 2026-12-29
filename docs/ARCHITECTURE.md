@@ -27,7 +27,9 @@ Hestia is a **public project with no personal data**. Your own setup lives in yo
 Two repositories, one machine.
 
 - **hestia** (public): the application and its engine.
-- **home** (private): your documents, `machines/<name>/machine.toml`, `applications/<os>/<version>/`, your folder tree and domains, with `hestia` as a submodule.
+- **home** (private): your documents, `machines/<name>/machine.toml`, `applications/` (the setup of your computers, in layers, below), your folder tree and domains, with `hestia` as a submodule.
+
+**One setup across computers** (#332). `applications/shared/` applies to every computer, `applications/linux/<ID>/` to every version of one system, and `applications/linux/<ID>/<VERSION_ID>/` is what the watcher captures there. Restore takes all that apply and the most specific wins, per file and per package; only the version folder is written automatically, so a repository without the other two behaves as before. apt and dnf computers keep separate package lists (`apt-manual.txt`, `dnf-user.txt`) because names differ; flatpak and snap lists are the same everywhere. `layers.sh` is the one place that decides the package manager and checks package names. Fedora is capture and restore plan; Windows is not supported. The layout is specified in `lifestream/README.md`.
 
 Five pieces run on your computer.
 
@@ -36,7 +38,7 @@ Five pieces run on your computer.
 | **Engine** | The brain. Ingests files into a stream, classifies them, plans and undoes moves, scans for secrets, talks to a local model, signs in to GitHub (token only in the system keyring) and finds, adopts or creates the home repo, and (only when asked) adds a non-Steam game to Steam's shortcut list, add-only, backed up and undoable (`steam.rs`), or uninstalls an application the person confirmed (`apps.rs`). No UI. Also a CLI (`lifestream`) whose engine commands print one JSON event per line. | `lifestream/` |
 | **App** | The native window (Rune, GPU). Today, Questions, Files, History, Machine, Settings, and the launcher. Calls the engine; never does slow work on the UI thread (jobs layer). | `ui/` |
 | **Tray** | Small always-on presence: shows state, lets you open the app. | `tray/` |
-| **Watcher** | A systemd user timer (every few minutes, a setting) that, only when the computer is quiet, captures this machine's state (packages, allowlisted config, dotfiles, an allowlisted slice of desktop settings) into the home repo, commits it and pushes. Shipped inside Hestia, not copied into your repo; finds the repository from the one `home=` setting. | `packaging/libexec/` |
+| **Watcher** | A systemd user timer (every few minutes, a setting) that, only when the computer is quiet, captures this machine's state (apt or dnf, snap and flatpak packages, allowlisted config, dotfiles, an allowlisted slice of desktop settings) into the home repo, commits it and pushes. Shipped inside Hestia, not copied into your repo; finds the repository from the one `home=` setting. | `packaging/libexec/` |
 | **Launcher** | One search box for screens, apps, clipboard and files. A GNOME Shell extension draws it; the engine answers over a pipe. | `packaging/gnome-extension/` |
 
 ## How things flow
