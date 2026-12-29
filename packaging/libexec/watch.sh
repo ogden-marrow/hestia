@@ -9,10 +9,12 @@ set -uo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 libexec="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$libexec/home-repo.sh"
+. "$libexec/layers.sh"
 repo="${1:-$(hestia_home_repo)}"   # the one setting the app shows; an argument is for tests
 # nothing to do until Hestia has made the home repository
 [ -f "$repo/tree.toml" ] && [ -e "$repo/.git" ] || exit 0
-. /etc/os-release
+# shellcheck source=/dev/null
+. "$(hestia_os_release)"
 rel="applications/linux/${ID:-linux}/${VERSION_ID:-unknown}"
 here="$repo/$rel"
 mkdir -p "$here/apt-sources"
@@ -163,11 +165,13 @@ commit_all() {
     fi
   fi
   local f p add del what a r m sections n files
-  for f in apt-manual.txt snap.txt flatpak.txt cargo-bins.txt docker-images.txt; do
-    p="$rel/$f"; g add -A -- "$p"
+  for f in apt-manual.txt dnf-user.txt snap.txt flatpak.txt cargo-bins.txt docker-images.txt; do
+    # a computer has one of apt-manual.txt and dnf-user.txt: git refuses a path it has never seen
+    p="$rel/$f"; [ -e "$repo/$p" ] || [ -n "$(git -C "$repo" ls-files -- "$p")" ] || continue
+    g add -A -- "$p"
     has_staged "$p" || continue
     add=$(git -C "$repo" diff --cached -U0 -- "$p" | grep -cE '^\+[^+]'); del=$(git -C "$repo" diff --cached -U0 -- "$p" | grep -cE '^-[^-]')
-    what="${f%.txt}"; what="${what%-manual}"
+    what="${f%.txt}"; what="${what%-manual}"; what="${what%-user}"
     a=$(git -C "$repo" diff --cached -U0 -- "$p" | grep -E '^\+[^+]' | sed 's/^+//;s/ .*//' | head -3 | paste -sd, -)
     r=$(git -C "$repo" diff --cached -U0 -- "$p" | grep -E '^-[^-]' | sed 's/^-//;s/ .*//' | head -3 | paste -sd, -)
     m="$what"; [ "$add" -gt 0 ] && m="$m +$add ($a)"; [ "$del" -gt 0 ] && m="$m -$del ($r)"

@@ -25,7 +25,7 @@ for b in hestia hestia-tray lifestream; do [ -x "$PREFIX/bin/$b" ] || fail "$b w
 # Quit from the menu bar must stay quit: systemd restarts the tray only after a failure, never after a clean exit
 grep -q "^Restart=on-failure$" "$here/packaging/systemd/hestia-tray.service" || fail "hestia-tray.service must restart on failure only, so Quit stays quit"
 "$PREFIX/bin/lifestream" --version >/dev/null || fail "lifestream does not run"
-for f in watch.sh capture.sh left-out.sh bootstrap.sh rehearse.sh restore-rules.sh dconf-filter.sh capture-paths.default; do [ -e "$PREFIX/libexec/hestia/$f" ] || fail "libexec/$f missing"; done
+for f in watch.sh capture.sh left-out.sh bootstrap.sh rehearse.sh restore-rules.sh layers.sh dconf-filter.sh capture-paths.default; do [ -e "$PREFIX/libexec/hestia/$f" ] || fail "libexec/$f missing"; done
 for f in watch.sh capture.sh bootstrap.sh rehearse.sh dconf-filter.sh; do [ -x "$PREFIX/libexec/hestia/$f" ] || fail "$f is not executable"; done
 cmp -s "$here/packaging/file-types.toml" "$PREFIX/libexec/hestia/file-types.toml" || fail "the list of file types was not installed"
 grep -qx "home=$HESTIA_HOME" "$HOME/.config/hestia/settings" || fail "the home repository setting was not seeded in the app's settings"

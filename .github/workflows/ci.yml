@@ -46,6 +46,8 @@ jobs:
         run: bash tests/dconf-filter.sh
       - name: Bootstrap restores a machine safely
         run: bash tests/bootstrap.sh
+      - name: One setup across computers (shared and per-system layers, Fedora, hostile package names; stand-in package tools)
+        run: bash tests/layers.sh
       - name: The watch timer fires after install, not only after a reboot
         run: grep -q '^OnActiveSec=' packaging/systemd/hestia-watch.timer
       - name: Watcher on a fresh home repository

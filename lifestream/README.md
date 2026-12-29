@@ -178,6 +178,76 @@ and there is nothing half-done to undo. Only an item that cannot go back (someth
 never overwritten) stays moved; those items alone are journaled under one batch, so Undo can take them back once the old
 place is free, and the result is `partly_moved` with their `from`/`to`.
 
+## One setup across computers: layers (`applications/`)
+
+The home repository holds up to three layers for a computer. `ID` and `VERSION_ID` are from `/etc/os-release`.
+
+| layer (most specific first) | folder | who writes it |
+|---|---|---|
+| this system version | `applications/linux/<ID>/<VERSION_ID>/` | the watcher (`capture.sh`), as before |
+| every version of this system | `applications/linux/<ID>/` | you |
+| every computer | `applications/shared/` | you |
+
+A layer may hold any of these; all are optional, and the files have the format the watcher writes:
+
+```
+dotfiles/        copied into your home folder            (dotfiles/.nvidia-settings-rc -> ~/.nvidia-settings-rc)
+config/          copied into ~/.config                   (config/mpv/mpv.conf -> ~/.config/mpv/mpv.conf)
+dconf.ini        desktop settings
+apt-manual.txt   one package per line                    (read on apt computers)
+dnf-user.txt     one package per line                    (read on dnf computers)
+snap.txt         name channel [--classic]
+flatpak.txt      application-id remote
+```
+
+`apt-sources/`, `capture-paths.txt` and the notes files (`MACHINE.txt`, `SKIPPED.txt`, ...) count only in the version
+folder. The capture list is not layered: what a computer captures is decided by its own version folder, as before. In the
+package lists blank lines and lines starting with `#` are ignored.
+
+**Precedence.** The most specific layer wins.
+
+- Files: per destination file. The first layer that has it owns it, also when it is then held back (something that runs
+  by itself) or refused; a more general copy is never used instead. A file in a specific layer also wins over a folder of
+  the same name in a general one, and the other way round.
+- Packages: the lists are added together (no layer can remove a package from a more general one). For a snap or flatpak
+  listed twice, the specific layer's channel or remote is used.
+- Desktop settings: loaded from the most general to the most specific, so a key set twice ends with the specific value.
+  Sections that run a command are held back in every layer unless `--allow-executable`.
+- The restore's own rules apply to every layer alike: the fixed list of names it writes, never keys or keyrings,
+  executable settings only with `--allow-executable`.
+
+**Compatibility.** A repository with only version folders restores as before. Nothing is moved, renamed or deleted, and
+there is no migration to run: to share a setting, copy it into `applications/shared/` (or the system folder) and commit
+it. The watcher commits only the version folder and `machines/`. A computer's own capture wins on that computer, so a
+file it captures hides the shared copy there; the preview lists every such case. A computer with no version folder yet (a
+new Fedora) restores the system and shared layers: run the restore before the first capture of that computer, or its
+fresh default files are captured and win.
+
+**Capture.** Fedora and other dnf systems (`ID` or `ID_LIKE` has `fedora` or `rhel`; any other system that has `dnf` and
+no `apt-mark`) write `dnf-user.txt` from `dnf -C repoquery --userinstalled` (cache only: no network), flatpak as
+everywhere, and `snap.txt` (empty without snap). No `apt-manual.txt` and no apt sources. dnf repositories are not
+captured. If dnf fails, the capture fails and the last list stays.
+
+**Restore plan and install** (`bootstrap.sh`, from the programs folder):
+
+```
+bootstrap.sh [home-repo] [--only packages]             # the plan; installs and changes nothing
+bootstrap.sh [home-repo] --only packages --apply       # installs: sudo asks for your password
+```
+
+The plan lists the layers that apply, how many of the listed packages would be installed and their names (compared with
+`rpm -qa` or `dpkg-query`), and each snap and flatpak command. `--apply` runs `sudo dnf install -y
+--setopt=install_weak_deps=False -- NAMES` (apt computers: `sudo apt-get install -y --no-install-recommends -- NAMES`),
+then one package at a time if that fails, and ends with what failed (for example a package from a repository this
+computer does not have). There is no other output format; exit 2 means the folder is not a home repository or nothing in
+it applies to this system.
+
+**The repository is untrusted.** Every name is checked before it reaches a package tool: no leading `-` (an option), no
+`/`, spaces or shell characters, no `@group`, no local package file (`.rpm`, `.deb`, `.flatpakref`), no trailing `-`
+for apt (which means remove), and `--classic` is the only snap flag. A refused line is listed under "Refused" and does
+nothing. A package list that is a link or over 512 KB, a layer folder that leads out of the repository, and a linked
+`dotfiles` or `config` folder are ignored.
+
 ## Is the backup working? (`lifestream backup-state`)
 
 ```
@@ -233,7 +303,7 @@ Read-only; prints one JSON object per **not-covered** item, then one summary lin
 | `safe` | `false` when the deny-list refuses something inside this folder (a token file in an app's config): show it with a warning, not as one click; the capture would drop that file anyway |
 | `covered` | always `false` (only missing items are listed) |
 
-Summary (always last): `covered` = places that exist here and are captured (a listed folder covers what is in it; GNOME settings via dconf and the package list count as covered when dconf and dpkg are present, `capture.sh` always takes them), `missing` = the number of item lines.
+Summary (always last): `covered` = places that exist here and are captured (a listed folder covers what is in it; GNOME settings via dconf and the package list count as covered when dconf, and dpkg or dnf, are present, `capture.sh` always takes them), `missing` = the number of item lines.
 
 What is compared: the capture list of this machine (`<home repo>/applications/linux/<ID>/<VERSION_ID>/capture-paths.txt`, the home repository from `home=` in `~/.config/hestia/settings`, else `~/Home`; a new OS version uses the nearest other version's list, like `watch.sh`; no list means nothing is captured) against ONE table in `lifestream/src/coverage.rs`: shell files, git config, settings of installed apps, user fonts, themes and icons, the Steam library list. An app's settings are suggested only when the app is installed (a program of that name on `PATH`, or a `.desktop` entry named for it). Only places that exist, are non-empty and readable are suggested; a link must resolve inside the home folder; a folder over 50 MB, 2000 entries or 4 levels is not suggested. Anything `deny::capture_refused` refuses is never named. Adding stays the existing add-path flow (which checks the deny-list again). Never printed: file contents.
 

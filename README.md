@@ -77,6 +77,11 @@ to `NAME.bak.<time>`), copies dotfiles and config instead of linking them into t
 anything that runs by itself (autostart entries, systemd user units, custom keyboard-shortcut commands) until you
 have read the list and re-run with `--allow-executable`. Third-party apt sources only run with `--only sources`.
 
+One home repository can hold the setup of several kinds of computer: `applications/shared/` applies to every
+computer, `applications/linux/<system>/` to every version of one (ubuntu, fedora), and what the watcher captures
+into `applications/linux/<system>/<version>/` goes on top. On Fedora the watcher captures the packages you asked
+dnf for. The layout and the precedence rules are in [`lifestream/README.md`](lifestream/README.md).
+
 ## The launcher
 
 A GNOME Shell extension (`packaging/gnome-extension`) draws the **Alt+Space** launcher inside the shell,

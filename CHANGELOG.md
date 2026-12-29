@@ -4,6 +4,12 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+### Added
+- **One setup across computers, and Fedora** (#332, slices 1 and 2): `applications/shared/` in your home repository applies to every computer and `applications/linux/<system>/` to every version of one system; what each computer captures goes on top, and the most specific wins, per file and per package. Your repository keeps working as it is: nothing is moved, and there is nothing to migrate. On Fedora the watcher now captures the packages you asked dnf for (`dnf-user.txt`) with flatpak and snap, and `bootstrap.sh` shows what it would install, installing only with `--apply`. The restore plan now names the packages (apt too). Windows is not supported yet.
+
+### Security
+- **The restore checks every package name from the repository** before giving it to apt, dnf, snap or flatpak. Before, a line in a package list was passed on unchecked and could be read as an option that runs a command as root. Refused lines are listed and do nothing.
+
 ### Fixed
 - **A busy graphics card no longer repeats the same questions** (engine, #340): while the card was busy, every run of `lifestream suggest` logged the same folders as `asked` again, so the Stream filled with the same questions. A folder is now asked about once until its files change, whether or not the models could look yet. Duplicates already in the log stay there.
 
