@@ -36,6 +36,8 @@ jobs:
         run: bash tests/release-rehearsal.sh
       - name: Updating from the checkout (check, apply, rollback; refuses during a backup or over local changes; a build that does not start is never switched on)
         run: bash tests/update.sh
+      - name: Automatic updates (off by default; only a commit whose checks all passed, on mains power, on a quiet computer)
+        run: bash tests/auto-update.sh
       - name: A clean computer, end to end (install, capture, restore dry-run, uninstall)
         run: bash tests/install-e2e.sh
       - name: Uninstall and install-path safety

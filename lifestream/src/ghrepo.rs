@@ -105,21 +105,10 @@ fn settings_path() -> Option<PathBuf> {
 pub fn set_home_setting(file: &Path, dir: &Path) -> Result<()> {
     let want = dir.to_string_lossy().to_string();
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    match lines.iter().position(|l| l.starts_with("home=")) {
-        Some(i) => {
-            let cur = lines[i].trim_start_matches("home=").trim();
-            if !cur.is_empty() && cur != want {
-                bail!("a different home repository is already set ({cur}); switch it in Settings first");
-            }
-            lines[i] = format!("home={want}");
-        }
-        None => lines.push(format!("home={want}")),
+    if let Some(cur) = crate::setting_in(&text, "home").filter(|c| !c.is_empty() && *c != want) {
+        bail!("a different home repository is already set ({cur}); switch it in Settings first");
     }
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(file, lines.join("\n") + "\n")?;
+    crate::set_setting_in(file, "home", &want)?;
     Ok(())
 }
 

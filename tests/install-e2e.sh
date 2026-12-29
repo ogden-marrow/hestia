@@ -30,7 +30,7 @@ for f in watch.sh capture.sh bootstrap.sh rehearse.sh dconf-filter.sh; do [ -x "
 grep -qx "home=$HESTIA_HOME" "$HOME/.config/hestia/settings" || fail "the home repository setting was not seeded in the app's settings"
 [ ! -e "$HOME/.config/environment.d/hestia.conf" ] || fail "a second place for the home repository was written (one setting only)"
 unit="$HOME/.config/systemd/user"
-for u in hestia-watch.service hestia-watch.timer hestia-rehearse.service hestia-rehearse.timer lifestream-nightly.service lifestream-morning.service hestia-tray.service; do [ -f "$unit/$u" ] || fail "$u missing"; done
+for u in hestia-watch.service hestia-watch.timer hestia-rehearse.service hestia-rehearse.timer hestia-update.service hestia-update.timer lifestream-nightly.service lifestream-morning.service hestia-tray.service; do [ -f "$unit/$u" ] || fail "$u missing"; done
 grep -l '@[A-Z_]*@' "$unit"/* 2>/dev/null && fail "a systemd unit still has an unfilled placeholder"
 grep -qx "ExecStart=$PREFIX/libexec/hestia/watch.sh" "$unit/hestia-watch.service" || fail "the watch unit must run the installed script and take the home repository from the setting, not carry its own copy"
 grep -q '^OnActiveSec=' "$unit/hestia-watch.timer" || fail "the watch timer would not fire after install"
@@ -50,6 +50,11 @@ grep -q "enable hestia-models.service\|enable --now hestia-models.service\|start
 if command -v systemd-analyze >/dev/null; then systemd-analyze --user verify "$unit/hestia-models.service" "$unit/hestia-models.socket" "$unit/hestia-models-proxy.service" 2>&1 | grep -i "hestia-models" && fail "systemd-analyze verify complains about the models units"; fi
 grep -q "Exec=" "$HOME/.local/share/applications/app.hestia.Hestia.desktop" || fail "no desktop entry"
 [ -d "$HOME/.local/share/gnome-shell/extensions/hestia-clipboard@hestia.app" ] || fail "the shell extension was not installed"
+grep -q '^OnCalendar=daily' "$unit/hestia-update.timer" && grep -q '^Persistent=true' "$unit/hestia-update.timer" && grep -q '^RandomizedDelaySec=' "$unit/hestia-update.timer" || fail "the update timer is not daily, persistent and randomized"
+grep -qx "ExecStart=$PREFIX/bin/lifestream update auto run\|ExecStart=%h/.local/bin/lifestream update auto run" "$unit/hestia-update.service" || fail "the update unit must run the installed lifestream"
+grep -q '^IOSchedulingClass=idle' "$unit/hestia-update.service" && grep -q '^Nice=19' "$unit/hestia-update.service" && grep -q '^ConditionACPower=true' "$unit/hestia-update.service" || fail "the update runs at full priority or on battery"
+grep -q "systemctl --user enable hestia-update.timer" "$T/calls.log" || fail "the update timer was not enabled"
+grep -q '"enabled":false' <<<"$("$PREFIX/bin/lifestream" update auto status)" || fail "automatic updates are not off after an install"
 grep -q "systemctl --user enable hestia-watch.timer" "$T/calls.log" || fail "the watch timer was not enabled"
 # the build has its own folder; the installed programs and scripts are links through `current` (the units never name a build
 # folder, so an update or rollback is one rename); install.json says which build is installed and where it came from
@@ -101,7 +106,7 @@ echo "$out" | grep -q "dry run" || fail "bootstrap did not say it was a dry run"
 bash "$here/uninstall.sh" >/dev/null || fail "uninstall failed"
 for b in hestia hestia-tray lifestream; do [ ! -e "$PREFIX/bin/$b" ] || fail "$b survived uninstall"; done
 [ ! -e "$unit/hestia-models.service" ] && [ ! -e "$unit/hestia-models.socket" ] && [ ! -e "$unit/hestia-models-proxy.service" ] || fail "the models units survived uninstall"
-[ ! -e "$PREFIX/libexec/hestia" ] && [ ! -e "$unit/hestia-watch.timer" ] && [ ! -e "$unit/hestia-rehearse.timer" ] && [ ! -e "$unit/hestia-rehearse.service" ] || fail "libexec or units survived uninstall"
+[ ! -e "$PREFIX/libexec/hestia" ] && [ ! -e "$unit/hestia-watch.timer" ] && [ ! -e "$unit/hestia-rehearse.timer" ] && [ ! -e "$unit/hestia-rehearse.service" ] && [ ! -e "$unit/hestia-update.timer" ] && [ ! -e "$unit/hestia-update.service" ] || fail "libexec or units survived uninstall"
 [ "$(cat "$HESTIA_HOME/notes.txt")" = "mine" ] && [ -d "$HESTIA_HOME/.git" ] || fail "uninstall touched the home repository"
 [ ! -e "$PREFIX/lib/hestia" ] && [ ! -e "$XDG_DATA_HOME/hestia/install.json" ] || fail "uninstall left the build folders or install.json behind"
 [ "$(cat "$HOME/.bashrc")" = "my own bashrc" ] || fail "uninstall touched the person's files"

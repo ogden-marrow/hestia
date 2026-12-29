@@ -1,0 +1,14 @@
+[Unit]
+Description=Hestia: update itself when you have turned that on (does nothing while off)
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=20
+# cargo from rustup lives in ~/.cargo/bin, which a user service does not have in its PATH
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+# a stalled build is stopped, so it can never keep backups waiting on the lock for ever
+TimeoutStartSec=3h
+ExecStart=%h/.local/bin/lifestream update auto run
