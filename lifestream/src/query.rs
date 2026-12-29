@@ -28,11 +28,27 @@ pub struct Query {
     pub min_size_mb: Option<u64>,
 }
 
+/// What a query looks at: a whole record, or one listed path of it (the feed's saved views, `substreams.rs`).
+pub(crate) struct Fields<'a> {
+    pub status: &'a str,
+    pub kind: &'a str,
+    pub mtime: &'a str,
+    pub size: u64,
+    pub tags: &'a [String],
+    pub sources: &'a [String],
+    pub was: &'a [String],
+}
+
 impl Query {
     pub fn matches(&self, r: &Record) -> bool {
+        self.matches_fields(&Fields { status: &r.status, kind: &r.kind, mtime: &r.mtime, size: r.size, tags: &r.tags, sources: &r.sources, was: &r.was })
+    }
+
+    /// The one matcher: `find`, the repository's views and the saved views all come through here.
+    pub(crate) fn matches_fields(&self, r: &Fields) -> bool {
         match &self.status {
             Some(s) => {
-                if &r.status != s {
+                if r.status != s {
                     return false;
                 }
             }

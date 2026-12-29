@@ -10,6 +10,7 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 - **The first capture of a computer is one commit again** (#6): in a home repository that Hestia created itself, the watcher did not recognise the first capture (the computer's folder already holds a note) and made a commit per kind of change instead.
 
 ### Added
+- **Keep a search as a live view** (#335, #14; the engine half, no screen yet): `lifestream views save NAME words --kind document --since 90d` keeps a search by name, `views saved` lists them, `views remove` forgets one, and `lifestream feed --view NAME` shows the documents it matches now, paged like the feed. A view is a query, not a folder: nothing is moved, copied or deleted, and what the feed never lists, a view never lists.
 - **One setup across computers, and Fedora** (#332, slices 1 and 2): `applications/shared/` in your home repository applies to every computer and `applications/linux/<system>/` to every version of one system; what each computer captures goes on top, and the most specific wins, per file and per package. Your repository keeps working as it is: nothing is moved, and there is nothing to migrate. On Fedora the watcher now captures the packages you asked dnf for (`dnf-user.txt`) with flatpak and snap, and `bootstrap.sh` shows what it would install, installing only with `--apply`. The restore plan now names the packages (apt too). Windows is not supported yet.
 
 ### Security

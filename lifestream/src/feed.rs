@@ -14,6 +14,7 @@
 mod documents;
 pub use documents::{Doc, BULK};
 
+use crate::substreams::{self, Saved};
 use crate::{tree, By};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -116,6 +117,8 @@ pub struct View {
     pub before: Option<Before>,
     /// a sensitive-path list to honour besides the home repository's own
     pub manifest: Option<PathBuf>,
+    /// a saved view (`substreams.rs`): only the documents it matches, whatever `show` says
+    pub saved: Option<Saved>,
 }
 
 /// One line of a page: the feed's item, the document it is about (document items only) and where the next page starts.
@@ -135,7 +138,7 @@ pub fn parse_since(s: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
         return Ok(t.with_timezone(&Utc));
     }
     let bad = || format!("not a time: {s} (use 30m, 2h, 7d or a timestamp like 2026-11-18T09:00:00Z)");
-    let (n, unit) = s.split_at(s.len().saturating_sub(1));
+    let (n, unit) = s.split_at(s.char_indices().next_back().map_or(0, |(i, _)| i));
     let n: i64 = n.parse().ok().filter(|n| (0..=100_000).contains(n)).with_context(bad)?;
     let d = match unit {
         "s" => Duration::seconds(n),
@@ -636,13 +639,21 @@ pub fn page(home: &Path, stream: &Path, history: &Path, opts: &Opts, view: &View
         Action(Item),
         Document(documents::Found),
     }
-    let docs = match view.show {
+    let show = if view.saved.is_some() { Show::Documents } else { view.show };
+    let (from, until) = view.saved.as_ref().map(|s| s.bounds(Utc::now())).transpose()?.unwrap_or_default();
+    let since = opts.since.max(from);
+    let mut docs = match show {
         Show::Actions => None,
         _ => Some(documents::Documents::load(home, stream, view.manifest.as_deref())?),
     };
-    let wanted = |when: DateTime<Utc>, id: &str| opts.since.is_none_or(|s| when >= s) && view.before.as_ref().is_none_or(|b| b.admits(when, id));
+    if let (Some(d), Some(saved)) = (docs.as_mut(), &view.saved) {
+        d.narrow(&saved.query());
+    }
+    let wanted = |when: DateTime<Utc>, id: &str| {
+        since.is_none_or(|s| when >= s) && until.is_none_or(|u| when < u) && view.before.as_ref().is_none_or(|b| b.admits(when, id))
+    };
     let mut all: Vec<(DateTime<Utc>, String, Next)> = Vec::new();
-    if view.show != Show::Documents {
+    if show != Show::Documents {
         all.extend(actions(home, stream, history).into_iter().filter(|i| wanted(i.when, &i.id)).map(|i| (i.when, i.id.clone(), Next::Action(i))));
     }
     if let Some(d) = &docs {
@@ -686,18 +697,22 @@ pub fn history_path() -> Option<PathBuf> {
     Some(crate::share_dir()?.join("hestia/watch-history.jsonl"))
 }
 
-/// With neither `--filter` nor `--before` the output is the plain feed; with either, each line also has a `cursor`.
-pub fn cmd_feed(since: Option<String>, before: Option<String>, filter: Option<Show>, limit: usize, manifest: Option<PathBuf>, stream: &Path) -> Result<()> {
+/// With none of `--filter`, `--before` and `--view` the output is the plain feed; with any, each line also has a `cursor`.
+pub fn cmd_feed(since: Option<String>, before: Option<String>, filter: Option<Show>, saved: Option<String>, limit: usize, manifest: Option<PathBuf>, stream: &Path) -> Result<()> {
     let home = crate::home()?;
     let since = since.map(|s| parse_since(&s, Utc::now())).transpose()?;
     let history = history_path().unwrap_or_default();
     let opts = Opts { since, limit };
-    if before.is_none() && filter.is_none() {
+    if before.is_none() && filter.is_none() && saved.is_none() {
         print!("{}", render(&feed(&home, stream, &history, &opts)));
         return Ok(());
     }
     let before = before.map(|b| Before::parse(&b, Utc::now())).transpose()?;
-    let view = View { show: filter.unwrap_or_default(), before, manifest };
-    print!("{}", render(&page(&home, stream, &history, &opts, &view)?));
+    let view = View { show: filter.unwrap_or_default(), before, manifest, saved: None };
+    let entries = match saved {
+        Some(name) => substreams::page(&home, stream, &history, &name, &opts, &view)?,
+        None => page(&home, stream, &history, &opts, &view)?,
+    };
+    print!("{}", render(&entries));
     Ok(())
 }

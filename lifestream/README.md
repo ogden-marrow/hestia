@@ -15,6 +15,7 @@ More commands (phase 1a):
 lifestream find game save --tag backup --year 2026   # search: words match path, kind, tags (newest first)
 lifestream brief                                    # the morning briefing text
 lifestream views list                               # saved views in your home repo's views/*.toml, with counts
+lifestream views save taxes tax --kind document     # keep a search; then: lifestream feed --view taxes
 lifestream views render                             # each view as a folder of symlinks
 ```
 
@@ -485,7 +486,7 @@ Each uninstall is one line in `<stream>/apps.jsonl` and one feed item (`app_remo
 
 ```
 lifestream feed [--since DUR|TIMESTAMP] [--before CURSOR|TIMESTAMP] [--limit N]
-                [--filter actions|documents|all] [--manifest FILE] [--out STREAM]
+                [--filter actions|documents|all | --view NAME] [--manifest FILE] [--out STREAM]
 ```
 
 The one reader behind the Stream screen. Read-only; prints **one JSON object per line, newest first**, and nothing else on stdout.
@@ -493,10 +494,11 @@ The one reader behind the Stream screen. Read-only; prints **one JSON object per
 - `--since`: `90s`, `30m`, `2h`, `7d`, `1w`, or an RFC3339 timestamp (`2026-11-18T09:00:00Z`). An unreadable value exits 1 with a message on stderr.
 - `--limit`: default 100, clamped to 1..=1000. The whole output never exceeds 512 KB (it stops at a whole line).
 - `--filter`: `actions` (the default: what Hestia did), `documents` (your files as they arrived) or `all` (both, by time). See [Documents](#documents-in-the-feed---filter-documentsall) below.
+- `--view`: a view you saved: only the documents it matches. See [Saved views](#saved-views-substreams) below. Not together with `--filter`.
 - `--before`: the `cursor` of the last line you have, for the next older page; or a time (as `--since` takes), for items strictly older than it.
 - `--out`: the stream folder (default `~/.local/share/lifestream/stream`); the journal is `<stream>/moves.jsonl`, the undo log `<stream>/undone.jsonl`, the answers log `<stream>/answers.jsonl`, the watcher history `$XDG_DATA_HOME/hestia/watch-history.jsonl` (default `~/.local/share/hestia/`).
 - Exit 0 even when a source is missing or has damaged lines (those are skipped); an empty feed prints nothing. Exit 1 for an unreadable `--since`, `--before` or `--filter`, and when documents are asked for and the sensitive-path list cannot be read.
-- With neither `--filter` nor `--before` the output is exactly the table below. With either, every line also has `cursor` (opaque: pass it back to `--before` unchanged; lines of the same second are not lost or repeated).
+- With none of `--filter`, `--before` and `--view` the output is exactly the table below. With any, every line also has `cursor` (opaque: pass it back to `--before` unchanged; lines of the same second are not lost or repeated).
 
 Each item:
 
@@ -556,6 +558,50 @@ The person's files in the order they arrived, newest first (issue #335, the Life
 **Never listed, never counted:** anything hidden, outside the home folder, with control or direction-changing characters or longer than 240 characters; anything on Hestia's never-capture list (`deny.rs`: keys, sign-ins, profiles, and names containing words such as those, which also hides an innocent `tokenizer.py`); and anything under a `sensitive = true` or `[secrets]` path of the manifest. The manifests that count are the home repository's, the one found from the working directory and `--manifest`, all together. If there are records and no manifest can be found, or one does not parse, `documents` and `all` exit 1 and print nothing. The filter is about documents: action lines are the same as without it.
 
 Only names, sizes and whether a file is there are looked at (`lstat`); no file is opened, no link followed, nothing written. Stream shards that are links are not read, and at most 256 MB of the stream is read. Action lines still come from the newest 4 MB of each log, so very old actions end before very old documents do.
+
+### Saved views (substreams)
+
+A search kept by name, live, in place of a folder (issues #335 and #14). It is a query, never a copy: saving, listing, opening and removing one moves, deletes and changes none of your files.
+
+```
+lifestream views save NAME [WORDS...] [--kind PREFIX] [--since TIME] [--before TIME] [--replace] [--out STREAM]
+lifestream views saved  [--out STREAM]
+lifestream views remove NAME [--out STREAM]
+lifestream feed --view NAME [--since TIME] [--before CURSOR|TIME] [--limit N] [--manifest FILE] [--out STREAM]
+```
+
+| part | meaning | accepted |
+|---|---|---|
+| `name` | unique without regard to case | 1 to 40 letters (any alphabet), digits, single spaces, `-`, `_`; starts with a letter or digit |
+| `words` | every one appears in the path, kind or tags, as `find` matches (case does not matter) | 1 to 12 words, at most 200 characters, no control or direction characters |
+| `kind` | the record's kind starts with this (`document`, `document/pdf`, `image`) | at most 60 lower-case letters, digits and `/ - _ . +` |
+| `since` | items from this time on | what `feed --since` takes; `7d` and the like are kept as written and measured when the view is opened |
+| `before` | items strictly older than this | the same; with `since`, must be later than it |
+
+At least one of the four query parts is needed, and at most 100 views are kept.
+
+- `save` prints the view as stored, one JSON object: `{"name":"Invoices","words":"invoice pdf","kind":"document","since":null,"before":null}` (words single-spaced). A name already taken exits 1 unless `--replace`.
+- `saved` prints one such object per line, in the order first saved; nothing when there are none. (`views list` is the other thing: the home repository's `views/*.toml`, which `feed --view` does not read.)
+- `remove` prints `{"removed":"Invoices"}`.
+- `feed --view` prints document lines exactly as [`--filter documents`](#documents-in-the-feed---filter-documentsall) does, `cursor` included: pass it to `--before` with the same `--view` for the next page. `--since` narrows the view further, never widens it. What Hestia did is not part of a view. As with `find`, a file that a scan has seen vanish is left out. In a bulk arrival only the matching files are counted, so fewer than 20 matches show as separate documents.
+- The deny-list and sensitive paths are the feed's, and words only see the path that is listed, not other places the same file's record names.
+- Every command exits 1, with a plain message on stderr, for a refused name or query, an unknown view, or a views file it cannot trust. That file is `<stream>/views.json` (mode 0600); a link, an unknown field or a refused value is an error, and it is then never written over.
+
+**From Rust** (what the app calls; no process to start):
+
+```rust
+use lifestream::{feed, substreams};
+
+substreams::list(&stream)?;                              // Vec<substreams::Saved>: the sidebar
+substreams::save(&stream, saved, false /* replace */)?;  // Saved { name, words, kind, since, before }: Option<String> each but name
+substreams::remove(&stream, name)?;
+// one page of a view, newest first; page on with view.before = feed::Before::parse(&last.cursor, Utc::now())?
+let history = feed::history_path().unwrap_or_default();
+let entries: Vec<feed::Entry> =
+    substreams::page(&home, &stream, &history, name, &feed::Opts { since: None, limit: 100 }, &feed::View::default())?;
+```
+
+To preview a query before it is saved (narrowing step by step), call `feed::page` with `feed::View { saved: Some(saved), ..Default::default() }`.
 
 ### Questions asked and answered (`<stream>/answers.jsonl`)
 

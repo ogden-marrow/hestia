@@ -10,6 +10,7 @@
 //! archive unpacked with old dates lands when Hestia saw it.
 
 use super::{clean, name_of, nice, parent_of, path_ok, plural, rfc, tail_lines, Item};
+use crate::query::{Fields, Query};
 use crate::{deny, leftout, looks_secret, tree};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -53,6 +54,10 @@ struct Rec {
     sources: Vec<String>,
     #[serde(default)]
     was: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    status: String,
 }
 
 /// One file, once: `rec` is the record that speaks for this path.
@@ -60,6 +65,9 @@ struct File {
     rel: String,
     kind: String,
     size: u64,
+    mtime: String,
+    tags: Vec<String>,
+    status: String,
     at: DateTime<Utc>,
     /// the scan that first saw it
     seen: String,
@@ -193,7 +201,7 @@ fn files(recs: Vec<Rec>, excluded: &[PathBuf]) -> Vec<File> {
             if best.get(&rel).is_some_and(|(l, m, f)| (*l, m, &f.seen) >= (live, &r.mtime, &r.first_seen)) {
                 continue;
             }
-            let file = File { rel: rel.clone(), kind: clean(&r.kind), size: r.size, at, seen: r.first_seen.clone() };
+            let file = File { rel: rel.clone(), kind: clean(&r.kind), size: r.size, mtime: r.mtime.clone(), tags: r.tags.clone(), status: r.status.clone(), at, seen: r.first_seen.clone() };
             best.insert(rel, (live, r.mtime.clone(), file));
         }
     }
@@ -217,6 +225,18 @@ impl Documents {
         }
         let excluded = sensitive(home, manifest)?;
         Ok(Documents { files: files(recs, &excluded), filed: filed_paths(home, stream) })
+    }
+
+    /// Keep only the files a search matches (a saved view). It sees the listed path and nothing else of the record: the
+    /// other places a record names may be closed ones, and a word must not find them. So the `in:FOLDER` tag is the one
+    /// of this path.
+    pub(super) fn narrow(&mut self, query: &Query) {
+        self.files.retain(|f| {
+            let mut tags: Vec<String> = f.tags.iter().filter(|t| !t.starts_with("in:")).cloned().collect();
+            tags.extend(f.rel.split('/').next().map(|top| format!("in:{top}")));
+            let place = [format!("~/{}", f.rel)];
+            query.matches_fields(&Fields { status: &f.status, kind: &f.kind, mtime: &f.mtime, size: f.size, tags: &tags, sources: &place, was: &[] })
+        });
     }
 
     /// Every item-to-be, in no order. In a folder inside a top folder, `BULK` or more files of one scan are one item,
