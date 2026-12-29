@@ -8,6 +8,7 @@ mod nav;
 mod treeview;
 mod models_ui;
 mod picker;
+mod views_ui;
 mod survey_ui;
 mod uninstall;
 mod types_ui;
@@ -114,6 +115,13 @@ struct State {
     feed: Vec<feedview::Row>,
     feed_filter: usize,
     feed_view: usize,
+    views: Vec<lifestream::substreams::Saved>,
+    view_open: Option<String>,
+    view_on: bool,
+    view_rows: Vec<feedview::Row>,
+    view_q: TextEdit,
+    view_name: TextEdit,
+    view_msg: String,
     feed_limit: usize,
     feed_err: Option<String>,
     feed_sel: Option<String>,
@@ -298,7 +306,7 @@ impl State {
         let suggestions = bundle::load_cache(&dir);
         let mut s = State {
             design: Design::default(), recs, total: 0, auth: None, auth_inbox: Default::default(), auth_pid: Default::default(), flow_return: None, account_user: None, dom_sel: 0, dom_edit: Default::default(), d_name: TextEdit::new(""), d_desc: TextEdit::new(""), d_kinds: TextEdit::new(""), d_folder: TextEdit::new(""), d_new: TextEdit::new(""), domains: lifestream::domains::load(Some(&home_repo().join("domains"))).unwrap_or_else(|_| lifestream::domains::defaults()), stream,
-            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), tform: types_ui::new_form(), un: Default::default(), sv: Default::default(), pick_inbox: Default::default(), sv_all: Default::default(), un_pick: false, ts_ext: TextEdit::new(""), ts_name: TextEdit::new(""), ts_what: TextEdit::new(""), ts_kind: TextEdit::new(""), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_view: 0, feed_limit: 150, feed_err: None, feed_sel: None, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
+            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), tform: types_ui::new_form(), un: Default::default(), sv: Default::default(), pick_inbox: Default::default(), sv_all: Default::default(), un_pick: false, ts_ext: TextEdit::new(""), ts_name: TextEdit::new(""), ts_what: TextEdit::new(""), ts_kind: TextEdit::new(""), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_view: 0, views: vec![], view_open: None, view_on: false, view_rows: vec![], view_q: TextEdit::new(""), view_name: TextEdit::new(""), view_msg: String::new(), feed_limit: 150, feed_err: None, feed_sel: None, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
             pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], uncovered: vec![], repo_size: None, backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
             tree: lifestream::tree::Tree::default(), tree_path: PathBuf::new(), tsel: 0, tplan: None, confirm_move: false, last_filed: 0, undo_lines: vec![], undo_inbox: Default::default(),
             f_path: TextEdit::new(""), f_kind: TextEdit::new(""), f_tag: TextEdit::new(""), f_name: TextEdit::new(""), f_year: false, f_new: TextEdit::new(""), r_kind: TextEdit::new(""), f_inbox: TextEdit::new(""), f_root: TextEdit::new(""), f_cap: TextEdit::new(""), mach: vec![], mcat: 0, mit: 0,

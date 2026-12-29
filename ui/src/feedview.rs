@@ -34,7 +34,7 @@ pub struct Doc {
 }
 
 impl Row {
-    fn from_entry(e: &lifestream::feed::Entry) -> Option<Row> {
+    pub(crate) fn from_entry(e: &lifestream::feed::Entry) -> Option<Row> {
         let i = &e.item;
         let at = DateTime::parse_from_rfc3339(&i.at).ok()?.with_timezone(&Local);
         let doc = e.document.as_ref().map(|d| Doc { path: d.path.clone(), name: d.name.clone(), size: d.size, filed: d.filed.clone(), exists: d.exists });
@@ -115,6 +115,7 @@ pub fn matches(filter: usize, r: &Row) -> bool {
 
 impl State {
     pub(crate) fn reload_feed(&mut self) {
+        self.reload_views();
         if self.fixture { return; } // snapshots and tests keep the synthetic lines they were given
         (self.feed, self.feed_err) = match &self.stream {
             Some(p) => load(p, self.feed_limit),
@@ -214,6 +215,13 @@ pub fn section(s: &State) -> El {
     if let Some(e) = &s.feed_err {
         c = c.child(text(e.clone()).font(style(&d, type_::LABEL)).color(d.danger()).wrap_anywhere().shrink().pb(d.gap()));
     }
+    c = c.child(crate::views_ui::bar(s));
+    if s.view_on {
+        if s.view_rows.is_empty() {
+            return c.child(text("Nothing matches.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary));
+        }
+        return days(s, c, s.view_rows.iter().collect());
+    }
     if !s.feed.is_empty() {
         let mut bar = col().gap(d.gap()).child(row().child(super::prefs::segmented(&d, "feed-view", &VIEWS, s.feed_view, |s, i| { s.feed_view = i; s.feed_shown = PAGE })));
         if s.feed_view == 2 {
@@ -229,6 +237,13 @@ pub fn section(s: &State) -> El {
         return c.child(text("Nothing yet. When Hestia files a file, saves your computer, or you move something, it shows up here with a way to undo it.".to_string())
             .font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
     }
+    days(s, c, shown)
+}
+
+/// Rows under their day headings, with the "show more" / "load older" buttons.
+fn days(s: &State, mut c: El, shown: Vec<&Row>) -> El {
+    let d = s.design;
+    let t = d.theme();
     let today = Local::now().date_naive();
     let mut last: Option<NaiveDate> = None;
     let total = shown.len();
