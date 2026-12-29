@@ -1,13 +1,17 @@
 //! The answers log (`<stream>/answers.jsonl`): questions asked and answered, and how the feed shows them.
 //! Every test works in a scratch home under the system temp folder; the real home is never read or written.
 
+mod common;
+
 use chrono::{Duration, SecondsFormat, Utc};
 use lifestream::feed::{feed, Item, Opts};
 use lifestream::tree::{Folder, Tree};
-use lifestream::{answers, bundle, load_all, teach, teach_and_file, tree, write_all, By, FileInto, Record};
+use lifestream::{answers, load_all, teach, teach_and_file, tree, write_all, By, FileInto, Record};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 fn scratch(tag: &str) -> (PathBuf, PathBuf) {
     let home = std::env::temp_dir().join(format!("ls-answers-{tag}-{}", std::process::id()));
@@ -46,20 +50,39 @@ fn taxes_tree() -> Tree {
     Tree { inbox: vec!["Downloads".into()], folders: vec![Folder { path: "Documents/Taxes".into(), kind: vec!["finance".into()], by_year: true, ..Default::default() }] }
 }
 
+/// `lifestream suggest` in the scratch home, with a stand-in graphics card ("free MB, utilisation %") and model server.
+fn suggest(home: &Path, stream: &Path, card: &str, host: &str) {
+    let bin = home.join("bin");
+    common::fake_nvidia(&bin, card);
+    let o = Command::new(env!("CARGO_BIN_EXE_lifestream"))
+        .args(["suggest", "--host", host, "--out"]).arg(stream)
+        .current_dir(home).env("HOME", home).env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+const FREE: &str = "8000, 3";
+const BUSY: &str = "500, 3";
+
+fn chats(seen: &Arc<Mutex<Vec<String>>>) -> usize {
+    seen.lock().unwrap().iter().filter(|p| *p == "/api/chat").count()
+}
+
 #[test]
 fn asking_writes_one_asked_line_per_new_folder_and_the_feed_groups_them() {
     let (h, stream) = scratch("ask");
     let recs = vec![pending(&h, "Downloads/A/x/1.pdf"), pending(&h, "Downloads/B/y/2.pdf"), pending(&h, "Downloads/C/3.pdf"), pending(&h, "Music/z/4.mp3")];
     write_all(&stream, &recs).unwrap();
-    // no model is listening on this port: the questions are still asked, the suggestions just stay empty
-    bundle::run(&recs, &stream, &h, "http://127.0.0.1:9", &bundle::Taxonomy::default()).unwrap();
+    let (host, seen) = common::stub();
+    suggest(&h, &stream, FREE, &host);
     let lines = log(&stream);
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines.iter().all(|l| l["kind"] == "asked" && l["actor"] == "model" && l["batch"].is_null() && l["choice"].is_null()));
     let folders: Vec<&str> = lines.iter().map(|l| l["folder"].as_str().unwrap()).collect();
     assert!(folders.contains(&"Downloads/A/x") && folders.contains(&"Music/z"), "{folders:?}");
     assert!(!fs::read_to_string(stream.join(answers::FILE)).unwrap().contains(".pdf"), "no file names, only folders");
-    bundle::run(&recs, &stream, &h, "http://127.0.0.1:9", &bundle::Taxonomy::default()).unwrap();
+    assert_eq!(chats(&seen), 8, "two models looked at each of the four folders");
+    suggest(&h, &stream, FREE, &host);
     assert_eq!(log(&stream).len(), 4, "a folder already asked about is not asked again");
 
     let feed = items(&h, &stream);
@@ -68,6 +91,43 @@ fn asking_writes_one_asked_line_per_new_folder_and_the_feed_groups_them() {
     assert_eq!((downloads.actor, downloads.count, downloads.undoable, downloads.batch.as_deref()), ("model", 3, false, None));
     assert_eq!(downloads.paths, ["Downloads/A/x", "Downloads/B/y", "Downloads/C"]);
     assert!(asked.iter().any(|i| i.summary == "Hestia has a question about Music/z" && i.count == 1), "{asked:?}");
+    fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
+fn a_busy_graphics_card_does_not_ask_about_the_same_folders_again() {
+    let (h, stream) = scratch("busy");
+    let (host, seen) = common::stub();
+    let mut recs = vec![pending(&h, "Downloads/A/1.pdf"), pending(&h, "Downloads/B/2.pdf")];
+    write_all(&stream, &recs).unwrap();
+    suggest(&h, &stream, BUSY, &host);
+    assert_eq!(log(&stream).len(), 2, "both folders are new to the queue");
+    let first = fs::read_to_string(stream.join(answers::FILE)).unwrap();
+    suggest(&h, &stream, BUSY, &host);
+    assert_eq!(fs::read_to_string(stream.join(answers::FILE)).unwrap(), first, "a deferred run logs nothing new");
+    assert_eq!(chats(&seen), 0, "the card was busy both times");
+
+    // a new folder, and new files in a folder already asked about, are still asked, once each
+    recs.extend([pending(&h, "Downloads/C/3.pdf"), pending(&h, "Downloads/A/4.pdf")]);
+    write_all(&stream, &recs).unwrap();
+    suggest(&h, &stream, BUSY, &host);
+    suggest(&h, &stream, BUSY, &host);
+    let folders: Vec<String> = log(&stream)[2..].iter().map(|l| l["folder"].as_str().unwrap().to_string()).collect();
+    assert_eq!(folders.len(), 2, "{folders:?}");
+    assert!(folders.contains(&"Downloads/A".to_string()) && folders.contains(&"Downloads/C".to_string()), "{folders:?}");
+
+    // once the card is free the models look, and that asks nothing again
+    suggest(&h, &stream, FREE, &host);
+    assert_eq!((chats(&seen), log(&stream).len()), (6, 4));
+
+    // suggestions saved before the asked folders were remembered on their own: a changed label set asks nothing new
+    fs::remove_file(h.join("asked.json")).unwrap();
+    let path = h.join("suggestions.json");
+    let mut cache: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    cache.as_object_mut().unwrap().values_mut().for_each(|c| c["kinds"] = "older".into());
+    fs::write(&path, cache.to_string()).unwrap();
+    suggest(&h, &stream, FREE, &host);
+    assert_eq!((chats(&seen), log(&stream).len()), (12, 4));
     fs::remove_dir_all(h).unwrap();
 }
 

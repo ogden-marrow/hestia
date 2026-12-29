@@ -237,18 +237,43 @@ pub fn load_cache(dir: &Path) -> HashMap<String, Cached> {
     std::fs::read_to_string(cache_path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// Folders already logged as `asked` (folder -> fingerprint). Kept apart from the suggestions, which are only saved once a
+/// model has looked: a run the graphics card defers saves none, and must still not ask again.
+fn asked_path(dir: &Path) -> std::path::PathBuf {
+    dir.join("asked.json")
+}
+
+/// Replace a file of this module's state in one step.
+fn save(path: &Path, value: &impl Serialize) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Fill in missing or stale suggestions, saving after every folder so an interrupted run loses nothing.
 /// This is where a question is asked: a folder new to the queue, or whose files changed, is logged as `asked` in
-/// `<stream>/answers.jsonl` (a changed label set alone asks nothing new).
+/// `<stream>/answers.jsonl`, once, whether or not a model can look yet (a changed label set alone asks nothing new).
 pub fn run(recs: &[Record], stream: &Path, dir: &Path, host: &str, tax: &Taxonomy) -> Result<()> {
     let tag = |b: &Bundle| kinds_tag(tax, &b.file_types());
     let mut cache = load_cache(dir);
     let all = bundles(recs);
     let todo: Vec<&Bundle> = all.iter().filter(|b| cache.get(&b.root).map(|c| c.fingerprint != b.fingerprint() || c.kinds != tag(b)).unwrap_or(true)).collect();
     eprintln!("{} folders in the queue, {} need suggestions", all.len(), todo.len());
-    let new: Vec<String> = todo.iter().filter(|b| cache.get(&b.root).is_none_or(|c| c.fingerprint != b.fingerprint())).map(|b| b.root.clone()).collect();
-    if let Err(e) = crate::answers::asked(stream, &new) {
-        eprintln!("the questions are queued, but the Stream will not show them: {e:#}");
+    let mut asked: HashMap<String, String> = std::fs::read_to_string(asked_path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // a saved suggestion also counts as asked: it may be older than `asked.json`
+    let new: Vec<&Bundle> = todo.iter().copied().filter(|b| asked.get(&b.root).or_else(|| cache.get(&b.root).map(|c| &c.fingerprint)) != Some(&b.fingerprint())).collect();
+    if !new.is_empty() {
+        match crate::answers::asked(stream, &new.iter().map(|b| b.root.clone()).collect::<Vec<_>>()) {
+            Ok(()) => {
+                asked.extend(new.iter().map(|b| (b.root.clone(), b.fingerprint())));
+                save(&asked_path(dir), &asked)?;
+            }
+            Err(e) => eprintln!("the questions are queued, but the Stream will not show them: {e:#}"),
+        }
     }
     for (i, b) in todo.iter().enumerate() {
         let mut suggestions = Vec::new();
@@ -266,10 +291,7 @@ pub fn run(recs: &[Record], stream: &Path, dir: &Path, host: &str, tax: &Taxonom
         eprintln!("  [{}/{}] {} ({} files): {}", i + 1, todo.len(), b.root, b.ids.len(),
             suggestions.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>().join(" | "));
         cache.insert(b.root.clone(), Cached { fingerprint: b.fingerprint(), kinds: tag(b), suggestions });
-        std::fs::create_dir_all(dir)?;
-        let tmp = cache_path(dir).with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&cache)?)?;
-        std::fs::rename(&tmp, cache_path(dir))?;
+        save(&cache_path(dir), &cache)?;
     }
     Ok(())
 }

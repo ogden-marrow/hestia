@@ -4,6 +4,9 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+### Fixed
+- **A busy graphics card no longer repeats the same questions** (engine, #340): while the card was busy, every run of `lifestream suggest` logged the same folders as `asked` again, so the Stream filled with the same questions. A folder is now asked about once until its files change, whether or not the models could look yet. Duplicates already in the log stay there.
+
 ### Removed
 - **The standalone launcher window** (`hestia --launch`, its toggle and sizing): the Shell extension owns Alt+Space. Search inside the app and `hestia --serve` (the engine behind the Shell bar) are unchanged; the desktop entry's "Search…" action opens the app's Search screen.
 
