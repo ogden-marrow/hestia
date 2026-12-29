@@ -53,7 +53,7 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Saved views (substreams) defined in your home repo, views/*.toml
+    /// Saved views (substreams): the ones you save here, and the ones in your home repo, views/*.toml
     Views {
         #[command(subcommand)]
         cmd: ViewsCmd,
@@ -156,6 +156,9 @@ enum Cmd {
         /// actions (what Hestia did, the default), documents (your files as they arrived) or all
         #[arg(long)]
         filter: Option<lifestream::feed::Show>,
+        /// a saved view (`views save`): only the documents it matches, paged the same way
+        #[arg(long, value_name = "NAME", conflicts_with = "filter")]
+        view: Option<String>,
         /// a sensitive-path list to honour besides your home repository's manifest/rules.toml (documents only)
         #[arg(long)]
         manifest: Option<PathBuf>,
@@ -498,7 +501,38 @@ enum AppCmd {
 
 #[derive(Subcommand)]
 enum ViewsCmd {
-    /// List views and how many files each matches
+    /// Keep a search as a live view: `views save invoices invoice --kind document --since 90d`, then `feed --view invoices`
+    Save {
+        name: String,
+        /// every word must appear in the path, kind or tags (as `find` matches)
+        words: Vec<String>,
+        /// only kinds starting with this: document, document/pdf, image
+        #[arg(long)]
+        kind: Option<String>,
+        /// only items from this time on: 30m, 2h, 7d, 4w, or 2026-11-18T09:00:00Z
+        #[arg(long)]
+        since: Option<String>,
+        /// only items older than this time (as --since takes)
+        #[arg(long)]
+        before: Option<String>,
+        /// write over a view of the same name
+        #[arg(long)]
+        replace: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// The views you saved, one JSON object per line
+    Saved {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Forget a saved view (your files are not touched)
+    Remove {
+        name: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// List your home repo's views and how many files each matches
     List {
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -557,7 +591,7 @@ fn run() -> Result<()> {
         },
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
-        Cmd::Feed { since, limit, before, filter, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, limit, manifest, &stream_dir(out)?),
+        Cmd::Feed { since, limit, before, filter, view, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, view, limit, manifest, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;
             match cmd {
@@ -785,6 +819,21 @@ fn run() -> Result<()> {
             lifestream::semantic::ask(&recs, &dir, &host.unwrap_or_else(lifestream::models::host), &model.unwrap_or_else(lifestream::models::embed_model), &text.join(" "), limit)
         }
         Cmd::Views { cmd } => match cmd {
+            ViewsCmd::Save { name, words, kind, since, before, replace, out } => {
+                let words = (!words.is_empty()).then(|| words.join(" "));
+                let saved = lifestream::substreams::save(&stream_dir(out)?, lifestream::substreams::Saved { name, words, kind, since, before }, replace)?;
+                println!("{}", serde_json::to_string(&saved)?);
+                Ok(())
+            }
+            ViewsCmd::Saved { out } => {
+                print!("{}", lifestream::feed::render(&lifestream::substreams::list(&stream_dir(out)?)?));
+                Ok(())
+            }
+            ViewsCmd::Remove { name, out } => {
+                let removed = lifestream::substreams::remove(&stream_dir(out)?, &name)?;
+                println!("{}", serde_json::json!({"removed": removed}));
+                Ok(())
+            }
             ViewsCmd::List { dir, out } => {
                 let recs = load_all(&stream_dir(out)?)?;
                 for v in lifestream::query::load_views(&views_dir(dir)?)? {
