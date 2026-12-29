@@ -159,7 +159,7 @@ fresh 30; printf 'garbage' > "$r/.git/HEAD"; ago 1 "ok: 0 commit(s), up to date"
 is '"state":"unknown"' '"notify":false' || fail "a broken repository must read unknown: $(state)"
 
 # ---- #252: a stopped or dead watcher timer still raises its one notification. The tray is the always-on check: it asks
-# the engine's one notifier at start (before it looks for a tray host) and every minute. Here there is no session bus, so
+# the engine's one notifier at start (before it reaches for the bus) and every minute. Here there is no session bus, so
 # each tray start does exactly that one check and then stops, which is a tray check every time it is run.
 tray() { DBUS_SESSION_BUS_ADDRESS="unix:path=$S/no-bus" timeout 30 "$tray_bin" >/dev/null 2>&1 || true; }
 # the watcher never ran for 2 days: stale, and the tray (not the watcher) tells it, once

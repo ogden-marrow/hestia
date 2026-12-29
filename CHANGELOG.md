@@ -5,6 +5,7 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 ## Unreleased
 
 ### Fixed
+- **The menu bar icon waits for a tray instead of crashing** (#354): with no tray host (for example the AppIndicator extension is off) `hestia-tray` stopped with an error and was started again every 5 seconds, for ever. It now waits quietly, keeps checking the backup, and the icon appears when a host does. Quit still keeps it quit.
 - **The overnight scan works on a computer without all the usual folders** (#6): the schedule scans Documents, Downloads, Pictures and Videos, and if any one of them did not exist the whole scan failed, every night and from "Scan now". A folder that is not there is now skipped and said so; what was already known from it is kept. Found by the new end-to-end test, which installs from the release tarball into a clean container with a real systemd, creates the home repository, scans, and checks that the watcher commits and pushes.
 - **The first capture of a computer is one commit again** (#6): in a home repository that Hestia created itself, the watcher did not recognise the first capture (the computer's folder already holds a note) and made a commit per kind of change instead.
 
