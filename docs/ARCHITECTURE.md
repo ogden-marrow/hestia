@@ -17,7 +17,7 @@ Hestia is a **public project with no personal data**. Your own setup lives in yo
 3. Files and folders are one thing, derived from editable domains.
 4. Every machine is known and can be rebuilt from the repository.
 5. Private by construction: sensitive paths never read, pushes only to a private repo, stopped by any secret.
-6. Never destructive: it moves and copies, never deletes; everything is inspectable and undoable.
+6. Never destructive: it moves and copies, never deletes; everything is inspectable and undoable. One narrow exception: uninstalling an application, only when the person asks and only after seeing exactly what will go (#334).
 7. Lean: one way to do each thing.
 8. It feels like a good native app.
 9. Hestia is public; your data is not.
@@ -33,7 +33,7 @@ Five pieces run on your computer.
 
 | Piece | What it is | Where |
 |---|---|---|
-| **Engine** | The brain. Ingests files into a stream, classifies them, plans and undoes moves, scans for secrets, talks to a local model, signs in to GitHub (token only in the system keyring) and finds, adopts or creates the home repo, and (only when asked) adds a non-Steam game to Steam's shortcut list, add-only, backed up and undoable (`steam.rs`). No UI. Also a CLI (`lifestream`) whose engine commands print one JSON event per line. | `lifestream/` |
+| **Engine** | The brain. Ingests files into a stream, classifies them, plans and undoes moves, scans for secrets, talks to a local model, signs in to GitHub (token only in the system keyring) and finds, adopts or creates the home repo, and (only when asked) adds a non-Steam game to Steam's shortcut list, add-only, backed up and undoable (`steam.rs`), or uninstalls an application the person confirmed (`apps.rs`). No UI. Also a CLI (`lifestream`) whose engine commands print one JSON event per line. | `lifestream/` |
 | **App** | The native window (Rune, GPU). Today, Questions, Files, History, Machine, Settings, and the launcher. Calls the engine; never does slow work on the UI thread (jobs layer). | `ui/` |
 | **Tray** | Small always-on presence: shows state, lets you open the app. | `tray/` |
 | **Watcher** | A systemd user timer (every few minutes, a setting) that, only when the computer is quiet, captures this machine's state (packages, allowlisted config, dotfiles, an allowlisted slice of desktop settings) into the home repo, commits it and pushes. Shipped inside Hestia, not copied into your repo; finds the repository from the one `home=` setting. | `packaging/libexec/` |
@@ -59,6 +59,7 @@ Five pieces run on your computer.
 7c. **Hestia's own models.** The models are not shared with anything else on the computer (#295). `hestia-models.socket` listens on `127.0.0.1:11436`; the first request starts `hestia-models-proxy.service`, which starts `hestia-models.service` (a private `ollama serve` on `127.0.0.1:11437`, models in `~/.local/share/hestia/models`, keep-alive 2 minutes, one model at a time, idle priority). After 5 idle minutes the proxy exits and the runtime stops with it (`StopWhenUnneeded`). Socket activation was chosen over the engine starting and stopping the unit itself: the engine, the app and a hand-typed `curl` all get the same on-demand start with no start-or-stop code to get wrong, and an interrupted job cannot leave a runtime running. Status checks ask the back door so looking never starts it. `models.rs` is the one place that decides the host (`model_host=` in the settings, still loopback only), the models (`model=`, `embed_model=`), the graphics-card gate (a busy card defers a job, exit 75, and writes the plain sentence that `lifestream models status` and the system status show) and the pull allowlist. Slice 2 will bundle the runtime; today the unit needs an installed Ollama and says so in a plain sentence.
 7e. **Check the whole computer** (#331, slice 1). `lifestream survey` walks the whole home folder, not only the folders someone pointed at, and sorts every area into `backed_up`, `left_out` (from the same lists as `left-out`), `private` (the never-capture list and your own never-read rules: named, never opened), `bulk` (games, media, caches, build output: size only, measured last) or `uncovered`, then counts installed software from names. It reads names, types and sizes only, follows no link, stays on one filesystem and is bounded in time and entries (`partial` says so). The result is cached in `<share>/hestia/survey.json` for the app and adds nothing to the backup: the Computer map (slice 2) and suggestions into the capture list (slice 3) are not built yet, and neither is a schedule for it.
 7f. **A shared list of file types** (#336). `packaging/file-types.toml` is public data anyone can add to. One loader (`lifestream/src/filetypes.rs`) validates it strictly; the rules use it as a fallback, and the question to the local models carries the entries for the extensions in that folder, as data. `lifestream types suggest` words an issue from four fields and gives its link; the person submits it, or not. Hestia itself sends nothing. The Settings screen for it is not built yet.
+7g. **Uninstall, only as shown** (#334). `lifestream app plan` is read-only: it finds where an application came from (apt, snap, flatpak, Steam, a launcher of the person's own) and lists every package and folder that would go; `lifestream app remove --plan DIGEST` plans again and acts only if nothing changed. The system's own tools do the removing (apt and snap through pkexec, flatpak, Steam's own confirmation), every one of them started through one injectable runner so tests run none. apt is simulated twice, the second time with the exact names that will be run. The person's data stays unless they also ask for it (`--full`), and then `appdata.rs` moves to the Trash only folders that are certainly the app's, never through a link and never the person's own folders. It writes `<stream>/apps.jsonl`, which the feed shows with how to reinstall.
 8. **Tell the story.** `lifestream feed` is the one reader of what happened and who decided it, newest first: the move journal (every line now says `actor`, one of Hestia's rules, the models or you, and a one-sentence `reason`), a small log of undos, the answers log (`<stream>/answers.jsonl`: a line when the nightly `suggest` puts a new folder in the question queue, and a line when you answer one, written by the one place an answer is recorded, `teach`, with the journal batch when the answer moved files), and the watcher's run history (`watch-history.jsonl`, the last 200 runs). It is read-only, skips any line it cannot trust, and is what the Stream screen shows; each item that moved files carries the `batch` that `lifestream file --undo --batch ID` takes back. Questions show as `question_asked` (grouped: "Hestia has 3 questions about Downloads") and `question_answered` ("You answered: Taxes for Downloads/2024", undoable while the journal holds its batch). Scans leave no log yet, so they are not in the feed.
 
 ## Trust boundaries
@@ -67,6 +68,7 @@ Five pieces run on your computer.
 
 - Nothing leaves the machine except commits to the person's own private GitHub repository, after a scan, over https, with a token that lives only in the system keyring. Hestia has no account system and no server.
 - The model is local only (loopback host, no redirects), and file names reach it only as cleaned data it is told to treat as data.
+- Uninstalling is the one action that removes anything, and only what its confirmed plan listed.
 - The mover and capture can neither overwrite nor delete the person's files; restore is a dry run by default and holds back anything that runs by itself.
 - The repository is untrusted input when it is restored from; the watcher and scripts ship with Hestia, never from the repository.
 - Open items: signed releases are untested until the first real tag (#12), and the maintainer's public name and email appear on GitHub merge commits by choice (#142).
@@ -83,7 +85,7 @@ Five pieces run on your computer.
 
 - One way to do each thing; no legacy or compatibility code.
 - Every slow action is a job with a button that disables and says what it is doing.
-- Never destructive; confirm anything outward; everything undoable.
+- Never destructive (the one exception is an uninstall the person asked for and confirmed); confirm anything outward; everything undoable.
 - Real process: issues and milestones, a branch per issue, CI, tests, no mainlining.
 
 ## Open decisions (owner)

@@ -98,6 +98,16 @@ mutate "a GitHub size rejection is not told from other failures" packaging/libex
 
 mutate "the whole-computer survey opens private places"   lifestream/src/survey.rs 'if self.private(&frel) {' 'if false && self.private(&frel) {' rs private_places_are_never_entered
 mutate "a survey out of budget reports a guessed size"    lifestream/src/survey.rs 'a.bytes = s.complete.then_some(s.bytes);' 'a.bytes = Some(s.bytes);' rs a_used_up_budget_says_partial
+mutate "uninstall accepts apt taking more than the app and its unused dependencies" lifestream/src/apps.rs 'if alone.len() > 1 {' 'if false {' rs extra_removals_are_refused
+mutate "uninstall accepts an apt answer that grew with the exact names" lifestream/src/apps.rs 'if exact.keys().map(String::as_str).collect::<BTreeSet<_>>() != names.iter().copied().collect() {' 'if false {' rs extra_removals_are_refused
+mutate "uninstall removes essential or desktop packages"   lifestream/src/apps.rs '    let installed = check_protected(env, &names)?;' '    let installed: Vec<String> = names.iter().map(|n| n.to_string()).collect();' rs essential_system_desktop
+mutate "uninstall ignores the plan digest"                 lifestream/src/apps.rs 'if p.digest != digest {' 'if false {' rs a_changed_plan_is_not_carried_out
+mutate "uninstall follows a link to a data folder"         lifestream/src/appdata.rs 'if through_a_link(w.home, path) {' 'if false {' rs links_are_never_followed
+mutate "uninstall follows links inside a data folder"      lifestream/src/appdata.rs 'let Ok(m) = fs::symlink_metadata(e.path()) else {' 'let Ok(m) = fs::metadata(e.path()) else {' rs links_are_never_followed
+mutate "uninstall includes one of the person's own folders" lifestream/src/appdata.rs 'if user_dirs(w.home).iter().any(|d| path.starts_with(d) || d.starts_with(path)) {' 'if false {' rs the_persons_documents
+mutate "uninstall includes a data folder holding documents" lifestream/src/appdata.rs 'documents = true;' 'documents = false;' rs the_persons_documents
+mutate "uninstalling a snap lets snapd delete the person's data" lifestream/src/apps.rs 'if fs::symlink_metadata(&aside).is_ok() || fs::rename(&data, &aside).is_err() {' 'if false {' rs snap_keeps_the_persons_data
+mutate "emptying the Trash deletes something else of that name" lifestream/src/appdata.rs 'if !says(format!("Path={}", encode(Path::new(&t.original)))) || !says(format!("DeletionDate={}", t.at)) {' 'if false {' rs empty_now_deletes_only
 
 echo; echo "killed $killed, survived $survived"
 [ "$survived" = 0 ]

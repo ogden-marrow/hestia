@@ -99,6 +99,11 @@ enum Cmd {
         #[command(subcommand)]
         what: ModelsCmd,
     },
+    /// Uninstall an application: `plan` says everything that would go, `remove` does exactly that. Contract in lifestream/README.md.
+    App {
+        #[command(subcommand)]
+        cmd: AppCmd,
+    },
     /// Things Hestia does inside Steam
     Steam {
         #[command(subcommand)]
@@ -461,6 +466,37 @@ enum SteamCmd {
 }
 
 #[derive(Subcommand)]
+enum AppCmd {
+    /// Where it came from and everything removing it would take, as one JSON line. Read-only.
+    Plan {
+        /// the id Applications lists: a desktop entry's file name, `steam:APPID` or `steam-shortcut:APPID`
+        id: String,
+        /// also remove its settings, data and cache
+        #[arg(long)]
+        full: bool,
+    },
+    /// Uninstall it, only if the plan is still the one with this digest. One JSON event per line.
+    Remove {
+        id: String,
+        /// the `digest` of the plan the person confirmed
+        #[arg(long = "plan")]
+        digest: String,
+        #[arg(long)]
+        full: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// "Empty now": delete for good what one uninstall put in the Trash
+    EmptyTrash {
+        /// the `batch` of its `removed` event
+        #[arg(long)]
+        batch: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ViewsCmd {
     /// List views and how many files each matches
     List {
@@ -514,6 +550,11 @@ fn run() -> Result<()> {
         Cmd::Steam { cmd: SteamCmd::AddShortcut { name, exe, start_dir, launch_options, steam_dir, out } } => {
             lifestream::steam::cmd_add(&name, &exe, start_dir.as_deref(), launch_options.as_deref(), steam_dir.as_deref(), &stream_dir(out)?)
         }
+        Cmd::App { cmd } => match cmd {
+            AppCmd::Plan { id, full } => lifestream::apps::cmd_plan(&id, full, &stream_dir(None)?),
+            AppCmd::Remove { id, digest, full, out } => lifestream::apps::cmd_remove(&id, &digest, full, &stream_dir(out)?),
+            AppCmd::EmptyTrash { batch, out } => lifestream::apps::cmd_empty_trash(&batch, &stream_dir(out)?),
+        },
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
         Cmd::Feed { since, limit, before, filter, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, limit, manifest, &stream_dir(out)?),

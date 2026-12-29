@@ -1,6 +1,6 @@
 //! The feed: one read-only, time-ordered list of what happened and who decided it. It is the one reader the
 //! Stream screen uses. Sources: the move journal (`<stream>/moves.jsonl`, with `actor` and `reason` on each line),
-//! the log of undos (`<stream>/undone.jsonl`), the answers log (`<stream>/answers.jsonl`, questions asked and answered)
+//! the log of undos (`<stream>/undone.jsonl`), the record of uninstalls (`<stream>/apps.jsonl`), the answers log (`<stream>/answers.jsonl`, questions asked and answered)
 //! and the watcher's run history (`<share>/hestia/watch-history.jsonl`).
 //! Every source is a file on disk, so every line is untrusted: a line that does not parse, or names a path that is not a
 //! plain visible path inside the home folder, is skipped, never fatal and never printed. Nothing is moved, changed or
@@ -41,7 +41,7 @@ pub struct Item {
     pub id: String,
     /// RFC3339, UTC
     pub at: String,
-    /// filed | moved | renamed | folder_created | steam_added | undone | backup_saved | backup_failed | question_asked | question_answered | hestia_updated
+    /// filed | moved | renamed | folder_created | steam_added | app_removed | app_uninstall_asked | undone | backup_saved | backup_failed | question_asked | question_answered | hestia_updated
     /// (reserved: scan)
     pub kind: &'static str,
     /// hestia_rule | model | you | watcher | unknown
@@ -359,6 +359,37 @@ fn steam_items(stream: &Path, out: &mut Vec<Item>) {
     }
 }
 
+/// `<stream>/apps.jsonl`: applications uninstalled from Hestia (`apps.rs`), with how to get each one back. Never a batch:
+/// `file --undo` cannot reinstall.
+fn app_items(stream: &Path, out: &mut Vec<Item>) {
+    for l in tail_lines(&stream.join(crate::apps::JOURNAL)) {
+        let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+        let (Some(batch), Some(when)) = (v["batch"].as_str(), parse_time(&v["batch"])) else { continue };
+        let (name, back) = (clean(v["name"].as_str().unwrap_or("")), clean(v["reinstall"].as_str().unwrap_or("")));
+        let (kind, summary, reason) = match v["kind"].as_str() {
+            Some("app_removed") => ("app_removed", format!("Uninstalled {name}"), format!("you asked. To get it back: {back}")),
+            Some("app_uninstall_asked") => ("app_uninstall_asked", format!("Asked Steam to uninstall {name}"), format!("you asked. To get it back: {back}")),
+            _ => continue,
+        };
+        if name.is_empty() || batch.len() > 40 {
+            continue;
+        }
+        out.push(Item {
+            id: format!("{batch}:app"),
+            at: rfc(when),
+            kind,
+            actor: "you",
+            reason: clean(&reason),
+            summary: clean(&summary),
+            count: 1,
+            paths: vec![],
+            undoable: false,
+            batch: None,
+            when,
+        });
+    }
+}
+
 /// `<stream>/undone.jsonl`: one line per undo that put something back, written by `tree::undo_batch`.
 fn undone_items(home: &Path, stream: &Path, out: &mut Vec<Item>) {
     for l in tail_lines(&stream.join("undone.jsonl")) {
@@ -576,6 +607,7 @@ fn actions(home: &Path, stream: &Path, history: &Path) -> Vec<Item> {
     answer_items(stream, &batches, &mut items);
     undone_items(home, stream, &mut items);
     steam_items(stream, &mut items);
+    app_items(stream, &mut items);
     watch_items(home, history, &mut items);
     update_items(&history.with_file_name(crate::autoupdate::HISTORY), &mut items);
     items
