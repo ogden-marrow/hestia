@@ -122,12 +122,16 @@ export class Launcher {
 
         this._card = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL, reactive: true,
-            width: WIDTH, clip_to_allocation: true,
+            width: WIDTH,
             // placed outright (not by margins): centred across, 14% of the screen height down from the top
             x: Math.round((monitor.width - WIDTH) / 2), y: Math.round(monitor.height * 0.14),
             style: `background-color: ${c.card}; border-radius: 24px; border: 1px solid ${c.line}; box-shadow: ${c.shadow}; padding: 0;`,
         });
         this._card.connect('button-press-event', () => Clutter.EVENT_STOP);
+        // the height animation clips this inner box, never the card: clipping the card cuts its shadow
+        // off at the rectangle, which shows as dark square corners around the rounded bar
+        this._body = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, clip_to_allocation: true});
+        this._card.add_child(this._body);
 
         const bar = new St.BoxLayout({style: 'padding: 0 22px; height: 64px;', y_align: Clutter.ActorAlign.CENTER});
         const glass = new St.Icon({icon_name: 'system-search-symbolic', icon_size: 24, style: `color: ${c.dim};`, y_align: Clutter.ActorAlign.CENTER});
@@ -137,12 +141,12 @@ export class Launcher {
         });
         bar.add_child(glass);
         bar.add_child(this._entry);
-        this._card.add_child(bar);
+        this._body.add_child(bar);
 
         this._list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, style: 'padding: 4px 8px 10px 8px;', visible: false});
         this._rule = new St.Widget({style: `height: 1px; background-color: ${c.line};`, visible: false});
-        this._card.add_child(this._rule);
-        this._card.add_child(this._list);
+        this._body.add_child(this._rule);
+        this._body.add_child(this._list);
         this._actor.add_child(this._card);
         this._c = c;
 
@@ -154,6 +158,9 @@ export class Launcher {
         this._entry.connect('style-changed', noRing);
         text.connect('text-changed', () => this._typed());
         text.connect('key-press-event', (_a, ev) => this._key(ev));
+        // GNOME 51's ClutterText takes Enter itself and only says 'activate': no key-press-event arrives.
+        // Older Shells send the key first and _key stops it there, so this never runs twice.
+        text.connect('activate', () => { if (!this._closing) this._run(this._sel); });
 
         Main.uiGroup.add_child(this._actor);
         this._grab = Main.pushModal(this._actor, {actionMode: Shell.ActionMode.POPUP});
@@ -292,7 +299,7 @@ export class Launcher {
     _render() {
         if (!this._actor) return;
         const c = this._c;
-        const before = this._card.height;
+        const before = this._body.height;
         this._list.destroy_all_children();
         this._rows = [];
         const any = this._hits.length > 0;
@@ -336,15 +343,15 @@ export class Launcher {
 
     // the card eases to its new height instead of jumping
     _grow(before) {
-        const card = this._card;
-        card.remove_all_transitions();
-        card.set_height(-1);
-        const [, natural] = card.get_preferred_height(WIDTH);
+        const body = this._body;
+        body.remove_all_transitions();
+        body.set_height(-1);
+        const [, natural] = body.get_preferred_height(WIDTH - 2); // inside the 1px border
         if (!before || Math.abs(natural - before) < 2) return;
-        card.set_height(before);
-        card.ease({
+        body.set_height(before);
+        body.ease({
             height: natural, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            onComplete: () => card.set_height(-1),
+            onComplete: () => body.set_height(-1),
         });
     }
 }
