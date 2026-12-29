@@ -109,6 +109,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SteamCmd,
     },
+    /// The list of file types Hestia ships (what an extension usually is), and how to suggest a new one. One JSON object per line.
+    /// Contract in lifestream/README.md.
+    Types {
+        #[command(subcommand)]
+        cmd: TypesCmd,
+    },
     /// Show the directory tree (tree.toml); --apply creates its folders
     Tree {
         #[arg(long)]
@@ -144,6 +150,15 @@ enum Cmd {
         /// at most this many items (default 100, never more than 1000)
         #[arg(long, default_value_t = lifestream::feed::DEFAULT_LIMIT)]
         limit: usize,
+        /// the next page: the `cursor` of the last item shown, or only items older than a time (as --since takes)
+        #[arg(long)]
+        before: Option<String>,
+        /// actions (what Hestia did, the default), documents (your files as they arrived) or all
+        #[arg(long)]
+        filter: Option<lifestream::feed::Show>,
+        /// a sensitive-path list to honour besides your home repository's manifest/rules.toml (documents only)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -268,6 +283,31 @@ enum Cmd {
         since_hours: i64,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TypesCmd {
+    /// Every listed type, one JSON object per line, then a summary. Read-only.
+    List {
+        /// only this extension, e.g. dng
+        #[arg(long)]
+        ext: Option<String>,
+    },
+    /// Check a suggestion and print exactly what it would send, with a link to a new issue. Sends nothing itself.
+    Suggest {
+        /// the extension, without the dot, e.g. dng
+        #[arg(long)]
+        ext: String,
+        /// what people call the type
+        #[arg(long)]
+        name: String,
+        /// one short description of what such a file usually is
+        #[arg(long)]
+        what: String,
+        /// one of Hestia's kinds, or none
+        #[arg(long)]
+        kind: String,
     },
 }
 
@@ -492,6 +532,16 @@ fn main() {
 fn run() -> Result<()> {
     let cmd = Cli::parse().cmd;
     match cmd {
+        Cmd::Types { cmd: TypesCmd::List { ext } } => {
+            lifestream::filetypes::cmd_list(ext.as_deref());
+            Ok(())
+        }
+        Cmd::Types { cmd: TypesCmd::Suggest { ext, name, what, kind } } => {
+            if !lifestream::filetypes::cmd_suggest(&ext, &name, &what, &kind) {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Cmd::Tree { tree, apply, r#move } => lifestream::tree::cmd_tree(tree, apply, r#move),
         Cmd::File { tree, out, manifest, apply, undo, batch } => lifestream::tree::cmd_file(tree, &stream_dir(out)?, manifest, apply, undo, batch),
         Cmd::BackupState { share, notify } => lifestream::backup::cmd(share, notify),
@@ -507,7 +557,7 @@ fn run() -> Result<()> {
         },
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
-        Cmd::Feed { since, limit, out } => lifestream::feed::cmd_feed(since, limit, &stream_dir(out)?),
+        Cmd::Feed { since, limit, before, filter, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, limit, manifest, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;
             match cmd {

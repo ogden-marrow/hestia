@@ -40,6 +40,8 @@ mutate "the sign-in prints the token"                      lifestream/src/auth.r
 mutate "hostile file names are not cleaned"                lifestream/src/bundle.rs 'c.is_control()
             ||' 'false
             ||' rs hostile_names
+mutate "the file type list accepts words that address the model" lifestream/src/filetypes.rs 'if words.iter().any(|w| REFUSED_WORDS.contains(w)) ||' 'if words.iter().any(|w| REFUSED_WORDS.is_empty() && w.is_empty()) ||' rs hostile_entries
+mutate "the model is told about listed types from other folders" lifestream/src/bundle.rs 'self.exts.iter().filter_map(|(e, _)| filetypes::builtin().get(e.strip_prefix('"'"'.'"'"')?)).collect()' 'filetypes::builtin().iter().collect()' rs only_about_the_types
 mutate "direction-changing characters are not removed from names" lifestream/src/bundle.rs "'\\u{202A}'..='\\u{202E}' | " '' rs hostile_names
 mutate "undo accepts a journal that leaves the home folder" lifestream/src/tree.rs 'rel_ok(rel).then(|| home.join(rel))' 'Some(home.join(rel))' rs undo_treats_the_journal
 mutate "the folder mover replaces an existing destination" lifestream/src/tree.rs 'if fs::symlink_metadata(dst).is_ok() {' 'if false {' rs move_dir_refusals
@@ -52,6 +54,8 @@ mutate "undoing a new folder deletes what was put in it"  lifestream/src/tree.rs
 mutate "the feed lists a path outside the home folder"      lifestream/src/feed.rs 'if tree::under_home(home, to_s).is_none() {' 'if false {' rs a_line_pointing_outside_home
 mutate "the feed has no cap on its output"                 lifestream/src/feed.rs 'if out.len() + line.len() + 1 > OUTPUT_CAP {' 'if false {' rs output_is_capped
 mutate "the feed lists an answer about a folder outside the home" lifestream/src/feed.rs 'if !(folder.is_empty() || tree::rel_ok(folder) && path_ok(folder).is_some()) {' 'if false {' rs answers_outside_home_are_never_shown
+mutate "the documents view lists a sensitive path"            lifestream/src/feed/documents.rs '!excluded.iter().any(|e| Path::new(rel).starts_with(e))' 'true' rs private_and_sensitive_paths_never_appear
+mutate "the documents view does not group a bulk folder"      lifestream/src/feed/documents.rs 'if run.len() >= BULK {' 'if run.len() > usize::MAX - 1 {' rs a_bulk_arrival_is_one_item
 mutate "watcher pushes to a repo Hestia cannot vouch for" packaging/libexec/watch.sh 'out=$("$LS" home check-private "$slug" 2>&1) ||' 'out=$(true) ||' bash tests/watcher.sh
 mutate "capture no longer refuses a mass deletion"         packaging/libexec/capture.sh '[ "$before" -ge 4 ]' '[ "$before" -ge 4000000 ]' bash tests/watcher.sh
 mutate "deny-list is not applied inside captured folders"  packaging/libexec/capture.sh 'if [ "${#inside[@]}" -gt 0 ]; then' 'if [ 1 -eq 0 ]; then' bash tests/watcher.sh

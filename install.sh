@@ -65,6 +65,8 @@ stage() {
   # the machine capture scripts ship with Hestia, never from the home repository; the unit templates go beside them
   cp -r "$pk/libexec" "$staging/libexec" && chmod +x "$staging"/libexec/*.sh
   cp -r "$pk/systemd" "$staging/libexec/systemd"
+  # the list of file types, for reading: the engine has the same list built in (lifestream/src/filetypes.rs)
+  install -m644 "$pk/file-types.toml" "$staging/libexec/file-types.toml"
   printf '{"build_id":"%s","source":"%s","source_dir":"%s"}\n' "$id" "$source" "$here" > "$staging/build-info.json"
   mv "$staging" "$dir"; trap - EXIT
   echo "$dir"

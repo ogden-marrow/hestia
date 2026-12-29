@@ -1,9 +1,11 @@
-//! Tier-1 classifier: deterministic, data-driven rules from `rules.toml`.
+//! Tier-1 classifier: deterministic, data-driven rules from `rules.toml`, then the shipped list of file types.
 
+use crate::filetypes::FileTypes;
 use anyhow::{bail, Context, Result};
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 #[derive(Debug, Deserialize)]
 struct RuleFile {
@@ -85,6 +87,19 @@ impl RuleSet {
                 }
             }
             out.tags.extend(r.tags.iter().cloned());
+        }
+        out
+    }
+
+    /// The rules first; when none gives a kind, the list of file types does, by extension, if `file` also starts the way
+    /// that type does (where the list says how). The rules always win, so your own rules override the list.
+    pub fn classify_file(&self, types: &FileTypes, path: &str, name: &str, ext: &str, file: &Path) -> Outcome {
+        let mut out = self.classify(path, name, ext);
+        if out.kind.is_none() {
+            if let Some(k) = types.kind_of(ext, file) {
+                out.kind = Some(k.to_string());
+                out.kind_rule = Some("file-type".into());
+            }
         }
         out
     }

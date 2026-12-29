@@ -7,6 +7,7 @@ mod appview;
 mod nav;
 mod treeview;
 mod models_ui;
+mod types_ui;
 mod update;
 mod backup;
 mod clipboard;
@@ -94,6 +95,11 @@ struct State {
     fixture: bool,
     update: Arc<Mutex<update::Status>>,
     pulls: models_ui::Pulls,
+    tform: types_ui::Shared,
+    ts_ext: TextEdit,
+    ts_name: TextEdit,
+    ts_what: TextEdit,
+    ts_kind: TextEdit,
     model_ed: TextEdit,
     embed_ed: TextEdit,
     feed: Vec<feedview::Row>,
@@ -279,7 +285,7 @@ impl State {
         let suggestions = bundle::load_cache(&dir);
         let mut s = State {
             design: Design::default(), recs, total: 0, auth: None, auth_inbox: Default::default(), auth_pid: Default::default(), flow_return: None, account_user: None, dom_sel: 0, dom_edit: Default::default(), d_name: TextEdit::new(""), d_desc: TextEdit::new(""), d_kinds: TextEdit::new(""), d_folder: TextEdit::new(""), d_new: TextEdit::new(""), domains: lifestream::domains::load(Some(&home_repo().join("domains"))).unwrap_or_else(|_| lifestream::domains::defaults()), stream,
-            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
+            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), tform: types_ui::new_form(), ts_ext: TextEdit::new(""), ts_name: TextEdit::new(""), ts_what: TextEdit::new(""), ts_kind: TextEdit::new(""), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
             pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], uncovered: vec![], repo_size: None, backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
             tree: lifestream::tree::Tree::default(), tree_path: PathBuf::new(), tsel: 0, tplan: None, confirm_move: false, last_filed: 0, undo_lines: vec![], undo_inbox: Default::default(),
             f_path: TextEdit::new(""), f_kind: TextEdit::new(""), f_tag: TextEdit::new(""), f_name: TextEdit::new(""), f_year: false, f_new: TextEdit::new(""), r_kind: TextEdit::new(""), f_inbox: TextEdit::new(""), f_root: TextEdit::new(""), f_cap: TextEdit::new(""), mach: vec![], mcat: 0, mit: 0,
@@ -882,6 +888,7 @@ fn main() {
             ("welcome-key", |s| { s.wstep = 3; scene(s, Pane::Welcome) }),
             ("settings", |s| scene(s, Pane::Settings)),
             ("settings-scanning", |s| { s.stab = 2; scene(s, Pane::Settings) }),
+            ("settings-files", |s| { s.stab = 5; if std::env::var("HESTIA_FIXTURE").is_ok() { s.ts_ext = TextEdit::new(".flac"); s.ts_name = TextEdit::new("FLAC audio"); s.ts_what = TextEdit::new("Lossless music files"); s.tform.lock().unwrap().result = types_ui::parse(r#"{"event":"suggestion","sends":{"ext":".flac","name":"FLAC audio","what":"Lossless music files","kind":"none"},"url":"https://github.com/ogden-marrow/hestia/issues/new","listed":null}"#); } scene(s, Pane::Settings) }),
             ("settings-general", |s| { s.stab = 1; scene(s, Pane::Settings) }),
             ("settings-account", |s| { s.stab = 7; s.account_user = std::env::var("HESTIA_ACCOUNT_USER").ok(); scene(s, Pane::Settings) }),
             ("settings-about", |s| { s.stab = 8; if std::env::var("HESTIA_FIXTURE").is_ok() { let now = chrono::Utc::now(); let mut u = s.update.lock().unwrap(); u.auto = Some(update::Auto { enabled: true, last_check: Some(now - chrono::Duration::hours(5)), last_result: Some("deferred".into()), last_updated: Some(now - chrono::Duration::days(2)), reason: Some("Waiting until your computer is plugged in.".into()) }); u.relogin = true; } scene(s, Pane::Settings) }),

@@ -73,6 +73,57 @@ lifestream ask dark souls save games   # ranked by meaning, not by words
 - Git repos are recorded as one `project/git` entry (id = origin URL), so duplicate
   clones collapse into one record.
 
+## File types (`lifestream types`)
+
+`packaging/file-types.toml` is the one list of what an extension usually is (#336). It is compiled into the engine, so it
+is installed with the app and updated with it (`install.sh` and the `.deb` also put a copy in `libexec/hestia/` to read).
+
+```
+lifestream types list [--ext E]
+lifestream types suggest --ext E --name N --what W --kind K
+```
+
+**The list.** `[[type]]` entries: `ext` (lower case, no dot, `a-z 0-9 _ + -`, at most 16), `name` (at most 60), `what`
+(at most 160), and optionally `kind`, `magic` (hex strings, any one of them, at most 32 bytes each) and `offset`. Name and
+description are plain ASCII (letters, digits, spaces and `. , - ( ) ' + & : ;`): no slashes, nothing shaped like
+`word.word`, no word over 30 characters and none that addresses a reader ("ignore", "you", "always" and so on; the full
+list is `REFUSED_WORDS` in `src/filetypes.rs`). `kind` is one of `filetypes::KINDS`, all kinds Hestia already had. It is
+left out when none fits (3D, CAD, circuit boards) or the extension means several things. One loader
+(`FileTypes::parse`) checks all of it; one bad entry, unknown field or duplicate refuses the list, and a test loads the
+shipped one, so CI refuses a bad change.
+
+**In the rules.** `rules.toml` (or `scan --rules`) always wins. A file no rule gives a kind gets the list's kind for its
+extension, if it has one and, where the entry has `magic`, the file starts with it. The record says `by.name =
+"file-type"`, tier `rule`, confidence 1.0, so it is filed like any rule's.
+
+**To the model.** `suggest` adds `file_types` to the JSON it sends about a folder: `ext`, `name`, `what` and `kind` (only
+when the kind is one the model may answer) for the extensions shown for that folder, and no others. A folder's cached
+suggestion is redone when its entries change.
+
+**`types list`** prints one JSON object per type, by extension, then `{"count":N,"event":"summary"}`:
+
+```
+{"ext":"psd","name":"Photoshop document","what":"A layered picture from Adobe Photoshop","kind":"image","magic":["38425053"]}
+```
+
+`kind` is `null` when the type has none; `magic` and `offset` appear only when set.
+
+**`types suggest`** checks the four values with the same rules (a leading dot on `--ext` is dropped; `--kind` is one of the
+kinds or `none`) and prints **one JSON line**, sending nothing:
+
+| key | meaning |
+|---|---|
+| `event` | `"suggestion"` |
+| `sends` | `{"ext","name","what","kind"}`: everything that would leave the computer, exactly |
+| `repository` | `ogden-marrow/hestia` |
+| `title`, `body` | the issue as it will be worded, built from `sends` and fixed text only |
+| `url` | `https://github.com/ogden-marrow/hestia/issues/new?template=file_type.md&title=...&body=...`; the app opens it in the browser and the person presses submit |
+| `listed` | the entry the shipped list already has for that extension, or `null` |
+
+Refused: `{"event":"failed","kind":"refused","message":"..."}`, exit 1; the message never repeats what was typed, and no
+URL is made. File names, paths and contents are not inputs; a value shaped like a path or a file name, or that looks like a
+secret, is refused.
+
 ## Filing into your directory tree (`tree.toml`)
 
 `tree.toml` (repo root) is the tree you design: `inbox` folders whose loose files get
@@ -363,15 +414,19 @@ Each uninstall is one line in `<stream>/apps.jsonl` and one feed item (`app_remo
 ## The feed: what happened and who decided (`lifestream feed`)
 
 ```
-lifestream feed [--since DUR|TIMESTAMP] [--limit N] [--out STREAM]
+lifestream feed [--since DUR|TIMESTAMP] [--before CURSOR|TIMESTAMP] [--limit N]
+                [--filter actions|documents|all] [--manifest FILE] [--out STREAM]
 ```
 
 The one reader behind the Stream screen. Read-only; prints **one JSON object per line, newest first**, and nothing else on stdout.
 
 - `--since`: `90s`, `30m`, `2h`, `7d`, `1w`, or an RFC3339 timestamp (`2026-11-18T09:00:00Z`). An unreadable value exits 1 with a message on stderr.
 - `--limit`: default 100, clamped to 1..=1000. The whole output never exceeds 512 KB (it stops at a whole line).
+- `--filter`: `actions` (the default: what Hestia did), `documents` (your files as they arrived) or `all` (both, by time). See [Documents](#documents-in-the-feed---filter-documentsall) below.
+- `--before`: the `cursor` of the last line you have, for the next older page; or a time (as `--since` takes), for items strictly older than it.
 - `--out`: the stream folder (default `~/.local/share/lifestream/stream`); the journal is `<stream>/moves.jsonl`, the undo log `<stream>/undone.jsonl`, the answers log `<stream>/answers.jsonl`, the watcher history `$XDG_DATA_HOME/hestia/watch-history.jsonl` (default `~/.local/share/hestia/`).
-- Exit 0 even when a source is missing or has damaged lines (those are skipped); an empty feed prints nothing.
+- Exit 0 even when a source is missing or has damaged lines (those are skipped); an empty feed prints nothing. Exit 1 for an unreadable `--since`, `--before` or `--filter`, and when documents are asked for and the sensitive-path list cannot be read.
+- With neither `--filter` nor `--before` the output is exactly the table below. With either, every line also has `cursor` (opaque: pass it back to `--before` unchanged; lines of the same second are not lost or repeated).
 
 Each item:
 
@@ -395,6 +450,42 @@ Example:
 ```json
 {"id":"2026-11-18T09:12:01.123456789Z:0","at":"2026-11-18T09:12:01Z","kind":"filed","actor":"hestia_rule","reason":"rule: pdf downloads","summary":"Filed 3 files into Documents/Finance","count":3,"paths":["Documents/Finance/a.pdf","Documents/Finance/b.pdf","Documents/Finance/c.pdf"],"undoable":true,"batch":"2026-11-18T09:12:01.123456789Z"}
 ```
+
+### Documents in the feed (`--filter documents|all`)
+
+The person's files in the order they arrived, newest first (issue #335, the Lifestreams model), read from the stream records a scan writes. A document line has the same fields as an action line, plus `document`:
+
+| field | value on a document line |
+|---|---|
+| `id` | `doc:PATH` for one file, `docs:...` for a bulk arrival |
+| `at` | when it arrived (below) |
+| `kind` | `document` (one file) or `documents` (a bulk arrival) |
+| `actor` | `none`: nobody decided an arrival |
+| `reason` | `arrived in Downloads`, `filed into Documents/Finance`, `no longer there`, or `3000 files arrived together` |
+| `summary` | the file name, or `3000 files in Downloads/app-1.0` |
+| `count` | 1, or the number of files in the bulk arrival |
+| `paths` | the file, or up to 5 of the files (newest first) |
+| `undoable` / `batch` | always `false` / `null` (undo lives on the action lines) |
+| `document.path` | relative to the home folder; where the file is now (or was last). For a bulk arrival, the folder (`""` is the home folder) |
+| `document.name` | the file or folder name |
+| `document.kind` | the record's kind (`document/pdf`, `image`, `project/git`, `unknown/xyz`); `null` for a bulk arrival of mixed kinds |
+| `document.size` | bytes (on disk if it is there, else as last scanned); for a bulk arrival the sum as scanned |
+| `document.filed` | the folder Hestia moved it into, from the move journal (a later folder rename is followed); `null` otherwise, and for a bulk arrival unless all went to one folder |
+| `document.exists` | still there as a plain file (a folder for a git project), reached without any link; for a bulk arrival, at least one of its files is |
+
+```json
+{"id":"doc:Downloads/lease.pdf","at":"2026-12-29T09:12:00Z","kind":"document","actor":"none","reason":"arrived in Downloads","summary":"lease.pdf","count":1,"paths":["Downloads/lease.pdf"],"undoable":false,"batch":null,"document":{"path":"Downloads/lease.pdf","name":"lease.pdf","kind":"document/pdf","size":48213,"filed":null,"exists":true},"cursor":"2026-12-29T09:12:00.000000000Z,doc:Downloads/lease.pdf"}
+```
+
+**When a file arrived.** A scan records when it first saw a file (`first_seen`), the same moment for everything that scan found. The file's own modification time is used instead when it falls between the previous scan that found something new and this one (for the very first scan, any time up to it): so a download sits at the time it was downloaded, years of existing files spread over their own dates, and an archive unpacked with old dates sits at the time Hestia saw it. Arrivals are only as fresh as the last scan.
+
+**Bulk arrivals.** Files are grouped per scan and folder. In a folder inside a top folder (`Downloads/app-1.0`, however deep the files are in it), 20 or more files seen by one scan are ONE item, whatever their dates. Loose files of a top folder (or of the home folder) are one item only when 20 or more arrived with no more than an hour between them, so a day of downloads stays separate documents. A group's `at` is its newest file, and it counts as one towards `--limit`.
+
+**One path, one document.** A path named by more than one record (a file saved again) is listed once, as the newest version. A file that is gone is listed at the last place it was, unless something else is there now.
+
+**Never listed, never counted:** anything hidden, outside the home folder, with control or direction-changing characters or longer than 240 characters; anything on Hestia's never-capture list (`deny.rs`: keys, sign-ins, profiles, and names containing words such as those, which also hides an innocent `tokenizer.py`); and anything under a `sensitive = true` or `[secrets]` path of the manifest. The manifests that count are the home repository's, the one found from the working directory and `--manifest`, all together. If there are records and no manifest can be found, or one does not parse, `documents` and `all` exit 1 and print nothing. The filter is about documents: action lines are the same as without it.
+
+Only names, sizes and whether a file is there are looked at (`lstat`); no file is opened, no link followed, nothing written. Stream shards that are links are not read, and at most 256 MB of the stream is read. Action lines still come from the newest 4 MB of each log, so very old actions end before very old documents do.
 
 ### Questions asked and answered (`<stream>/answers.jsonl`)
 

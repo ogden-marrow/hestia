@@ -7,6 +7,12 @@
 //! deleted, and no file contents are read, only relative paths the journal already holds.
 //!
 //! Not emitted yet, because nothing records it: `scan` (a scan leaves no log). The kind is reserved in the contract.
+//!
+//! When asked (`--filter documents|all`) the same list also holds the person's documents as they arrived, from the stream
+//! records (`feed/documents.rs`), and can be paged back with a cursor.
+
+mod documents;
+pub use documents::{Doc, BULK};
 
 use crate::{tree, By};
 use anyhow::{bail, Context, Result};
@@ -55,6 +61,71 @@ pub struct Item {
 pub struct Opts {
     pub since: Option<DateTime<Utc>>,
     pub limit: usize,
+}
+
+/// What the list holds.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Show {
+    /// what Hestia did (the feed as it always was)
+    #[default]
+    Actions,
+    /// the person's documents as they arrived
+    Documents,
+    /// both, by time
+    All,
+}
+
+impl std::str::FromStr for Show {
+    type Err = String;
+    fn from_str(s: &str) -> std::result::Result<Show, String> {
+        match s {
+            "actions" => Ok(Show::Actions),
+            "documents" => Ok(Show::Documents),
+            "all" => Ok(Show::All),
+            _ => Err("use documents, actions or all".into()),
+        }
+    }
+}
+
+/// Where a page starts: after the item with this cursor, or before a time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Before {
+    at: DateTime<Utc>,
+    id: Option<String>,
+}
+
+impl Before {
+    /// An item's `cursor` (`TIME,ID`), or anything `--since` takes (items strictly older than it).
+    pub fn parse(s: &str, now: DateTime<Utc>) -> Result<Before> {
+        if let Some((at, id)) = s.split_once(',') {
+            if let Ok(at) = DateTime::parse_from_rfc3339(at) {
+                return Ok(Before { at: at.with_timezone(&Utc), id: Some(id.to_string()) });
+            }
+        }
+        Ok(Before { at: parse_since(s, now)?, id: None })
+    }
+
+    fn admits(&self, when: DateTime<Utc>, id: &str) -> bool {
+        when < self.at || (when == self.at && self.id.as_deref().is_some_and(|last| id < last))
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct View {
+    pub show: Show,
+    pub before: Option<Before>,
+    /// a sensitive-path list to honour besides the home repository's own
+    pub manifest: Option<PathBuf>,
+}
+
+/// One line of a page: the feed's item, the document it is about (document items only) and where the next page starts.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub item: Item,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<Doc>,
+    pub cursor: String,
 }
 
 /// `90s`, `30m`, `2h`, `7d`, `1w`, or an RFC3339 timestamp.
@@ -528,8 +599,8 @@ fn answer_items(stream: &Path, batches: &BTreeSet<String>, out: &mut Vec<Item>) 
     }
 }
 
-/// The feed, newest first.
-pub fn feed(home: &Path, stream: &Path, history: &Path, opts: &Opts) -> Vec<Item> {
+/// Everything Hestia did, in no particular order.
+fn actions(home: &Path, stream: &Path, history: &Path) -> Vec<Item> {
     let mut items = Vec::new();
     journal_items(home, stream, &mut items);
     let batches: BTreeSet<String> = items.iter().filter_map(|i| i.batch.clone()).collect();
@@ -539,16 +610,65 @@ pub fn feed(home: &Path, stream: &Path, history: &Path, opts: &Opts) -> Vec<Item
     app_items(stream, &mut items);
     watch_items(home, history, &mut items);
     update_items(&history.with_file_name(crate::autoupdate::HISTORY), &mut items);
+    items
+}
+
+/// Newest first; the id settles items of the same moment.
+fn order(a: (DateTime<Utc>, &str), b: (DateTime<Utc>, &str)) -> std::cmp::Ordering {
+    b.0.cmp(&a.0).then_with(|| b.1.cmp(a.1))
+}
+
+/// The feed, newest first.
+pub fn feed(home: &Path, stream: &Path, history: &Path, opts: &Opts) -> Vec<Item> {
+    let mut items = actions(home, stream, history);
     if let Some(since) = opts.since {
         items.retain(|i| i.when >= since);
     }
-    items.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| b.id.cmp(&a.id)));
+    items.sort_by(|a, b| order((a.when, &a.id), (b.when, &b.id)));
     items.truncate(opts.limit.clamp(1, MAX_LIMIT));
     items
 }
 
+/// One page of the feed as `view` asks for it: actions, documents or both, newest first. An error only when documents
+/// are asked for and the person's sensitive paths cannot be known.
+pub fn page(home: &Path, stream: &Path, history: &Path, opts: &Opts, view: &View) -> Result<Vec<Entry>> {
+    enum Next {
+        Action(Item),
+        Document(documents::Found),
+    }
+    let docs = match view.show {
+        Show::Actions => None,
+        _ => Some(documents::Documents::load(home, stream, view.manifest.as_deref())?),
+    };
+    let wanted = |when: DateTime<Utc>, id: &str| opts.since.is_none_or(|s| when >= s) && view.before.as_ref().is_none_or(|b| b.admits(when, id));
+    let mut all: Vec<(DateTime<Utc>, String, Next)> = Vec::new();
+    if view.show != Show::Documents {
+        all.extend(actions(home, stream, history).into_iter().filter(|i| wanted(i.when, &i.id)).map(|i| (i.when, i.id.clone(), Next::Action(i))));
+    }
+    if let Some(d) = &docs {
+        all.extend(d.found().into_iter().filter(|f| wanted(f.when, &f.id)).map(|f| (f.when, f.id.clone(), Next::Document(f))));
+    }
+    all.sort_by(|a, b| order((a.0, &a.1), (b.0, &b.1)));
+    all.truncate(opts.limit.clamp(1, MAX_LIMIT));
+    let mut dirs = Default::default();
+    Ok(all
+        .into_iter()
+        .filter_map(|(when, id, next)| {
+            let cursor = format!("{},{id}", when.to_rfc3339_opts(SecondsFormat::Nanos, true));
+            let (item, document) = match next {
+                Next::Action(item) => (item, None),
+                Next::Document(found) => {
+                    let (item, doc) = docs.as_ref()?.item(home, &found, &mut dirs);
+                    (item, Some(doc))
+                }
+            };
+            Some(Entry { item, document, cursor })
+        })
+        .collect())
+}
+
 /// JSON lines, stopping before the output would pass `OUTPUT_CAP` bytes.
-pub fn render(items: &[Item]) -> String {
+pub fn render<T: Serialize>(items: &[T]) -> String {
     let mut out = String::new();
     for i in items {
         let Ok(line) = serde_json::to_string(i) else { continue };
@@ -566,10 +686,18 @@ pub fn history_path() -> Option<PathBuf> {
     Some(crate::share_dir()?.join("hestia/watch-history.jsonl"))
 }
 
-pub fn cmd_feed(since: Option<String>, limit: usize, stream: &Path) -> Result<()> {
+/// With neither `--filter` nor `--before` the output is the plain feed; with either, each line also has a `cursor`.
+pub fn cmd_feed(since: Option<String>, before: Option<String>, filter: Option<Show>, limit: usize, manifest: Option<PathBuf>, stream: &Path) -> Result<()> {
     let home = crate::home()?;
     let since = since.map(|s| parse_since(&s, Utc::now())).transpose()?;
     let history = history_path().unwrap_or_default();
-    print!("{}", render(&feed(&home, stream, &history, &Opts { since, limit })));
+    let opts = Opts { since, limit };
+    if before.is_none() && filter.is_none() {
+        print!("{}", render(&feed(&home, stream, &history, &opts)));
+        return Ok(());
+    }
+    let before = before.map(|b| Before::parse(&b, Utc::now())).transpose()?;
+    let view = View { show: filter.unwrap_or_default(), before, manifest };
+    print!("{}", render(&page(&home, stream, &history, &opts, &view)?));
     Ok(())
 }

@@ -364,7 +364,7 @@ fn mono(style: rune::TextStyle) -> rune::TextStyle {
 }
 
 /// Open an address in the person's browser. Only fixed github.com addresses are ever passed in.
-fn open_url(url: &str) {
+pub(crate) fn open_url(url: &str) {
     if url.starts_with("https://github.com/") {
         let _ = std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     }
