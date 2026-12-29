@@ -145,6 +145,15 @@ enum Cmd {
         /// at most this many items (default 100, never more than 1000)
         #[arg(long, default_value_t = lifestream::feed::DEFAULT_LIMIT)]
         limit: usize,
+        /// the next page: the `cursor` of the last item shown, or only items older than a time (as --since takes)
+        #[arg(long)]
+        before: Option<String>,
+        /// actions (what Hestia did, the default), documents (your files as they arrived) or all
+        #[arg(long)]
+        filter: Option<lifestream::feed::Show>,
+        /// a sensitive-path list to honour besides your home repository's manifest/rules.toml (documents only)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -507,7 +516,7 @@ fn run() -> Result<()> {
         }
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
-        Cmd::Feed { since, limit, out } => lifestream::feed::cmd_feed(since, limit, &stream_dir(out)?),
+        Cmd::Feed { since, limit, before, filter, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, limit, manifest, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;
             match cmd {
