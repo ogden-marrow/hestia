@@ -152,6 +152,14 @@ impl Settings {
           + &if self.embed_model.is_empty() { String::new() } else { format!("embed_model={}\n", self.embed_model) }
     }
 
+    /// This screen's settings written over `existing`: lines it does not own (`model_host=`, `auto_update=`, ...) survive.
+    pub fn render_over(&self, existing: &str) -> String {
+        let mine = self.render();
+        let owned: Vec<&str> = mine.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k)).chain(["model", "embed_model"]).collect();
+        let keep: String = existing.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| !owned.contains(&k.trim()))).map(|l| format!("{l}\n")).collect();
+        mine + &keep
+    }
+
     pub fn load() -> Settings {
         if cfg!(test) {
             return Settings::default();
@@ -166,11 +174,7 @@ impl Settings {
         if let Some(p) = Self::path() {
             let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
             // keep the lines this screen does not own (model_host=, notes), so saving never loses them
-            let mine = self.render();
-            let owned: Vec<&str> = mine.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k)).chain(["model", "embed_model"]).collect();
-            let keep: String = std::fs::read_to_string(&p).unwrap_or_default().lines()
-                .filter(|l| l.split_once('=').is_none_or(|(k, _)| !owned.contains(&k.trim()))).map(|l| format!("{l}\n")).collect();
-            let _ = std::fs::write(p, mine + &keep);
+            let _ = std::fs::write(&p, self.render_over(&std::fs::read_to_string(&p).unwrap_or_default()));
         }
     }
 }
@@ -188,6 +192,13 @@ mod tests {
         assert_eq!(Settings::parse(&s.render()), s);
         assert_eq!(Settings::parse("nonsense\naccent=???\ntext=abc\nscan_time=99:99\n"), Settings::default());
         assert_eq!(Settings::parse("text=9").text, 1.4, "text size is clamped");
+    }
+
+    #[test]
+    fn saving_keeps_the_engines_own_lines() {
+        let out = Settings { accent: Accent::Teal, ..Settings::default() }.render_over("accent=blue\nauto_update=on\nmodel_host=http://127.0.0.1:11436\n");
+        assert!(out.contains("auto_update=on\n") && out.contains("model_host=http://127.0.0.1:11436\n"));
+        assert!(out.contains("accent=teal\n") && !out.contains("accent=blue"));
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub fn parse_check(line: &str) -> Option<Check> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Progress { step: String, pct: u8 },
-    Updated { version: String },
+    Updated { version: String, relogin: bool },
     Failed { why: String },
 }
 
@@ -44,7 +44,7 @@ pub fn parse_step(line: &str) -> Option<Step> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
     match s("event").as_deref() {
-        Some("updated") | Some("rolled_back") => Some(Step::Updated { version: s("to").unwrap_or_default() }),
+        Some("updated") | Some("rolled_back") => Some(Step::Updated { version: s("to").unwrap_or_default(), relogin: v.get("needs_relogin").and_then(|x| x.as_bool()).unwrap_or(false) }),
         Some("failed") => Some(Step::Failed { why: s("message").or_else(|| s("why")).unwrap_or_else(|| "The update did not finish. Nothing was changed.".into()) }),
         Some("step") | None => Some(Step::Progress { step: s("step")?, pct: v.get("pct").and_then(|x| x.as_u64()).unwrap_or(0).min(100) as u8 }),
         Some(_) => None,
@@ -69,6 +69,36 @@ pub struct Status {
     pub checking: bool,
     pub step: Option<(String, u8)>,
     pub done: Option<Result<String, String>>,
+    /// The update changed the launcher, which only reloads after the user logs out and in.
+    pub relogin: bool,
+    pub auto: Option<Auto>,
+}
+
+/// What `lifestream update auto status` said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Auto {
+    pub enabled: bool,
+    pub last_check: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_result: Option<String>,
+    pub last_updated: Option<chrono::DateTime<chrono::Utc>>,
+    pub reason: Option<String>,
+}
+
+pub fn parse_auto(line: &str) -> Option<Auto> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let when = |k: &str| v.get(k).and_then(|x| x.as_str()).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc));
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(String::from);
+    Some(Auto { enabled: v.get("enabled")?.as_bool()?, last_check: when("last_check"), last_result: s("last_result"), last_updated: when("last_updated"), reason: s("reason") })
+}
+
+/// The status lines under the switch, in plain words.
+pub fn auto_lines(a: &Auto, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
+    let ago = |t: chrono::DateTime<chrono::Utc>| crate::backup::ago((now - t).num_seconds().max(0));
+    let mut v = vec![];
+    if let Some(t) = a.last_check { v.push(format!("Last checked {}.", ago(t))); }
+    if let Some(t) = a.last_updated { v.push(format!("Last updated {}.", ago(t))); }
+    if let (Some("deferred" | "failed"), Some(r)) = (a.last_result.as_deref(), &a.reason) { v.push(r.clone()); }
+    v
 }
 
 fn engine(args: &[&str]) -> std::io::Result<std::process::Child> {
@@ -85,6 +115,24 @@ impl State {
                 .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(parse_check))
                 .unwrap_or(Check { error: Some("Couldn't check for updates right now.".into()), ..Default::default() });
             { let mut s = st.lock().unwrap(); s.check = Some(check); s.checking = false; }
+            if let Some(w) = wake { w(); }
+        });
+    }
+
+    /// Ask the engine whether automatic updates are on, and what the last run did.
+    pub(crate) fn auto_refresh(&mut self) { self.auto_run(None); }
+
+    /// Turn automatic updates on or off (the engine writes the setting), then show the status it prints.
+    pub(crate) fn auto_set(&mut self, on: bool) { self.auto_run(Some(on)); }
+
+    fn auto_run(&mut self, set: Option<bool>) {
+        let (st, wake) = (self.update.clone(), self.jobs.waker());
+        std::thread::spawn(move || {
+            let arg = match set { Some(true) => "on", Some(false) => "off", None => "status" };
+            let auto = engine(&["update", "auto", arg]).ok().and_then(|c| c.wait_with_output().ok())
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(parse_auto));
+            // an engine that does not know the command leaves the switch where it was
+            if auto.is_some() { st.lock().unwrap().auto = auto; }
             if let Some(w) = wake { w(); }
         });
     }
@@ -109,7 +157,7 @@ impl State {
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
                         match parse_step(&line) {
                             Some(Step::Progress { step, pct }) => st.lock().unwrap().step = Some((step, pct)),
-                            Some(Step::Updated { version }) => finished = Some(Ok(version)),
+                            Some(Step::Updated { version, relogin }) => { finished = Some(Ok(version)); st.lock().unwrap().relogin = relogin; }
                             Some(Step::Failed { why }) => finished = Some(Err(why)),
                             None => {}
                         }
@@ -135,6 +183,8 @@ fn restart() {
     std::process::exit(0);
 }
 
+pub const AUTO_SENTENCE: &str = "Installs new versions from the public project when its tests pass, while your computer is idle and plugged in. You can go back a version.";
+
 /// The Updates row for Settings > About: one status line, the changes when there are some, and one action.
 pub fn section(s: &State, d: &Design) -> El {
     let t = d.theme();
@@ -159,7 +209,7 @@ pub fn section(s: &State, d: &Design) -> El {
             None => ("Hestia checks for a newer version when you ask.".into(), Some(crate::questions::button(d, "upd-check", "Check for updates".into(), false, |s: &mut State| s.update_check()))),
         }
     };
-    let mut c = col().w_full().gap(d.gap()).py(d.gap() * 1.5)
+    let mut c = col().w_full().gap(d.gap()).pt(d.gap() * 1.5)
         .child(row().w_full().gap(d.pad()).center_y()
             .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
                 .child(text("Updates".to_string()).font(style(d, type_::BODY)).color(t.text))
@@ -170,7 +220,21 @@ pub fn section(s: &State, d: &Design) -> El {
             c = c.child(text(format!("•  {l}")).font(style(d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
         }
     }
-    c
+    if u.relogin {
+        c = c.child(text("Log out to refresh the launcher.".to_string()).font(style(d, type_::LABEL)).color(d.accent_color()).wrap_anywhere().shrink());
+    }
+    if let Some(a) = &u.auto {
+        c = c.child(row().w_full().gap(d.pad()).center_y().pt(d.gap())
+            .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                .child(text("Update automatically".to_string()).font(style(d, type_::BODY)).color(t.text))
+                .child(text(AUTO_SENTENCE.to_string()).font(style(d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink()))
+            .child(crate::prefs::on_off(d, "auto-update", a.enabled, |s: &mut State, on| s.auto_set(on))));
+        let bad = a.last_result.as_deref() == Some("failed");
+        for l in auto_lines(a, chrono::Utc::now()) {
+            c = c.child(text(l).font(style(d, type_::LABEL)).color(if bad { d.danger() } else { t.text_secondary }).wrap_anywhere().shrink());
+        }
+    }
+    c.pb(d.gap() * 1.5)
 }
 
 /// Shared status for a new window.
@@ -192,10 +256,24 @@ mod tests {
     }
 
     #[test]
+    fn needs_relogin_is_read_and_auto_status_is_parsed() {
+        assert_eq!(parse_step(r#"{"event":"updated","to":"x","needs_relogin":true}"#), Some(Step::Updated { version: "x".into(), relogin: true }));
+        let a = parse_auto(r#"{"enabled":true,"last_check":"2026-12-29T01:00:00Z","last_result":"deferred","last_updated":null,"reason":"Waiting until your computer is plugged in."}"#).unwrap();
+        assert!(a.enabled && a.last_updated.is_none());
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-29T03:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let l = auto_lines(&a, now);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[1], "Waiting until your computer is plugged in.");
+        let off = parse_auto(r#"{"enabled":false,"last_check":null,"last_result":null,"last_updated":null,"reason":null}"#).unwrap();
+        assert!(!off.enabled && auto_lines(&off, now).is_empty());
+        assert!(parse_auto("nope").is_none());
+    }
+
+    #[test]
     fn apply_lines_become_steps_and_an_end() {
         assert_eq!(parse_step(r#"{"event":"step","pct":40,"step":"build"}"#), Some(Step::Progress { step: "build".into(), pct: 40 }));
-        assert_eq!(parse_step(r#"{"event":"updated","from":"9641b2ee","to":"a1b2c3d4"}"#), Some(Step::Updated { version: "a1b2c3d4".into() }));
-        assert_eq!(parse_step(r#"{"event":"rolled_back","from":"a1b2c3d4","to":"9641b2ee"}"#), Some(Step::Updated { version: "9641b2ee".into() }));
+        assert_eq!(parse_step(r#"{"event":"updated","from":"9641b2ee","to":"a1b2c3d4"}"#), Some(Step::Updated { version: "a1b2c3d4".into(), relogin: false }));
+        assert_eq!(parse_step(r#"{"event":"rolled_back","from":"a1b2c3d4","to":"9641b2ee"}"#), Some(Step::Updated { version: "9641b2ee".into(), relogin: false }));
         assert!(matches!(parse_step(r#"{"event":"failed","message":"A backup is running; try again in a minute."}"#), Some(Step::Failed { .. })));
         assert_eq!(parse_step("not json"), None);
         assert_eq!(step_words("test"), "Checking the new build");
