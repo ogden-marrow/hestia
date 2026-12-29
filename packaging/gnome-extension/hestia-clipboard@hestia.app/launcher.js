@@ -154,6 +154,9 @@ export class Launcher {
         this._entry.connect('style-changed', noRing);
         text.connect('text-changed', () => this._typed());
         text.connect('key-press-event', (_a, ev) => this._key(ev));
+        // GNOME 51's ClutterText takes Enter itself and only says 'activate': no key-press-event arrives.
+        // Older Shells send the key first and _key stops it there, so this never runs twice.
+        text.connect('activate', () => { if (!this._closing) this._run(this._sel); });
 
         Main.uiGroup.add_child(this._actor);
         this._grab = Main.pushModal(this._actor, {actionMode: Shell.ActionMode.POPUP});
