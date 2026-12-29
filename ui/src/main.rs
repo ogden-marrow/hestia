@@ -6,6 +6,7 @@ mod apps;
 mod appview;
 mod nav;
 mod treeview;
+mod models_ui;
 mod update;
 mod backup;
 mod clipboard;
@@ -92,6 +93,9 @@ struct State {
     /// a synthetic, self-consistent world for snapshots and tests: nothing is read from this machine
     fixture: bool,
     update: Arc<Mutex<update::Status>>,
+    pulls: models_ui::Pulls,
+    model_ed: TextEdit,
+    embed_ed: TextEdit,
     feed: Vec<feedview::Row>,
     feed_filter: usize,
     feed_shown: usize,
@@ -191,6 +195,8 @@ impl Default for State {
         let recs = stream.as_deref().and_then(|d| load_all(d).ok()).unwrap_or_default();
         let mut s = State::with(recs, stream);
         s.settings = Settings::load();
+        s.model_ed = TextEdit::new(&s.settings.model);
+        s.embed_ed = TextEdit::new(&s.settings.embed_model);
         s.desktop = desktop();
         s.restyle();
         if !s.settings.welcomed { s.pane = Pane::Welcome; }
@@ -273,7 +279,7 @@ impl State {
         let suggestions = bundle::load_cache(&dir);
         let mut s = State {
             design: Design::default(), recs, total: 0, auth: None, auth_inbox: Default::default(), auth_pid: Default::default(), flow_return: None, account_user: None, dom_sel: 0, dom_edit: Default::default(), d_name: TextEdit::new(""), d_desc: TextEdit::new(""), d_kinds: TextEdit::new(""), d_folder: TextEdit::new(""), d_new: TextEdit::new(""), domains: lifestream::domains::load(Some(&home_repo().join("domains"))).unwrap_or_else(|_| lifestream::domains::defaults()), stream,
-            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
+            ask: TextEdit::new(""), library: vec![], fixture: false, update: update::new_status(), pulls: Default::default(), model_ed: TextEdit::new(""), embed_ed: TextEdit::new(""), feed: vec![], feed_filter: 0, feed_shown: 20, tree_rows: vec![], tree_open: Default::default(), tree_sel: None, tree_moving: None, tree_rename: TextEdit::new(""), tree_new: TextEdit::new(""), tree_kind: TextEdit::new(""), tree_undoable: false, tree_hover: None, tree_inline: None, tree_multi: None, tree_moving_many: None, app_q: TextEdit::new(""), add_open: false, add_name: TextEdit::new(""), add_exe: TextEdit::new(""), app_show: 0, app_sort: 0, teach: TextEdit::new(""), kinds_open: false, ask_hits: vec![], asel: 0, msg: String::new(), jobs: jobs::Jobs::default(),
             pane: Pane::Today, status: Status::default(), fresh: Arc::new(Mutex::new(None)), asked: String::new(), apps: launcher::load_apps(), icons: rune::ImageCache::new(Arc::new(|| {})), clips: clipboard::load(), launches: launcher::load_launches(), copy_text: None, wstep: 0, headless: false, repo_dir: home_repo(), repo_status: String::new(), repo_stamp: String::new(), backup: backup::Verdict::Unknown, restore_check: None, left_out: vec![], uncovered: vec![], repo_size: None, backup_stamp: String::new(), watch_seen: None, commits: vec![], csel: 0, changes: vec![], fsel: 0, diff: vec![], kinds: HashMap::new(), days: vec![], cum: vec![], dsel: 0, compare: false, overnight: (0, 0, 0), bundles: vec![], suggestions, qsel: 0, settings: Settings::default(), desktop: (true, oklch(0.7, 0.19, 5.0)), stab: 0, ext_kinds: HashMap::new(), skipped: vec![],
             tree: lifestream::tree::Tree::default(), tree_path: PathBuf::new(), tsel: 0, tplan: None, confirm_move: false, last_filed: 0, undo_lines: vec![], undo_inbox: Default::default(),
             f_path: TextEdit::new(""), f_kind: TextEdit::new(""), f_tag: TextEdit::new(""), f_name: TextEdit::new(""), f_year: false, f_new: TextEdit::new(""), r_kind: TextEdit::new(""), f_inbox: TextEdit::new(""), f_root: TextEdit::new(""), f_cap: TextEdit::new(""), mach: vec![], mcat: 0, mit: 0,
@@ -454,13 +460,6 @@ impl State {
             apps::parse_added(&String::from_utf8_lossy(&o.stdout))
         });
     }
-    /// Download the search model into Hestia's own runtime (`lifestream models pull`), as a job.
-    fn setup_models(&mut self) {
-        self.msg = "setting up on-device models: this downloads a small model once".into();
-        self.jobs.start("models-pull", None, || {
-            jobs::run(std::process::Command::new(engine::bin()).args(["models", "pull", lifestream::semantic::DEFAULT_MODEL]), "setting up the models").map(|_| "on-device models are ready".to_string())
-        });
-    }
     fn turn_on_search(&mut self) {
         self.msg = "turning on Hestia Search…".into();
         self.jobs.start("search-on", None, || Ok(setup::enable_extension()));
@@ -603,12 +602,7 @@ fn system_panel(s: &State) -> El {
     } else if st.models_on_demand && st.loaded.is_empty() {
         models = models.child(text("Models start when needed.".to_string()).font(style(&d, type_::LABEL)).color(t.text_secondary));
     }
-    if st.installed.is_empty() && st.models_missing.is_none() {
-        models = models.child(row().child(questions::action(&d, "models-setup", "Set up on-device models", "Setting up…", true, s.jobs.running("models-pull"), |s: &mut State| s.setup_models())));
-    }
-    if st.installed.is_empty() {
-        models = models.child(text(if st.ollama_up { "No models installed yet." } else { "Models are off. Turn them on to get folder suggestions and search by meaning." }).font(style(&d, type_::LABEL)).color(t.text_secondary).wrap_anywhere().shrink());
-    }
+    models = models.child(models_ui::section(s, &d));
     for (name, gb) in &st.installed {
         let live = st.loaded.iter().find(|l| &l.name == name);
         models = models.child(
