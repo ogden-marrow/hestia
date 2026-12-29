@@ -14,6 +14,7 @@ pub const SENSITIVE_DIRS: &[(&str, &str)] = &[
     (".config/goa-1.0", "online accounts"),
     (".config/evolution", "mail and calendar"),
     (".local/share/keyrings", "the system keyring"),
+    (".local/share/hestia", "Hestia's own local data: clipboard history and the map of this computer"),
     (".mozilla", "browser profile"),
     (".password-store", "password store"),
     (".docker", "container registry sign-ins"),
@@ -64,6 +65,15 @@ pub fn capture_refused(rel: &str) -> bool {
         || crate::looks_secret(rel.rsplit('/').next().unwrap_or(rel))
 }
 
+/// Is this path itself a private place (under a refused folder, or refused for its name)? Unlike `capture_refused` a
+/// parent that merely HOLDS a private path (`.config`) is not one: `lifestream survey` looks inside it, never inside this.
+pub fn private_place(rel: &str) -> bool {
+    let lower = rel.to_lowercase();
+    SENSITIVE_DIRS.iter().any(|(d, _)| lower.starts_with(d))
+        || SENSITIVE_WORDS.iter().any(|w| lower.contains(w))
+        || crate::looks_secret(rel.rsplit('/').next().unwrap_or(rel))
+}
+
 /// What kind of private thing this path is, in a few plain words, for "left out and why": the entry of `SENSITIVE_DIRS`
 /// it is under, else None (it was refused for its name).
 pub fn kind_of(rel: &str) -> Option<&'static str> {
@@ -109,6 +119,16 @@ mod tests {
     fn refuses_a_parent_that_holds_a_refused_path_and_the_home_folder() {
         for p in [".config", ".config/", "./.config", ".local", ".local/share", ".var", ".var/app", ".cargo", ".docker", ".docker/", "", ".", "./"] {
             assert!(capture_refused(p), "{p:?} would carry secrets along: refuse it wholesale");
+        }
+    }
+
+    #[test]
+    fn a_private_place_is_not_the_folder_that_merely_holds_one() {
+        for p in [".ssh", ".ssh/id_ed25519", ".config/gh/hosts.yml", ".local/share/hestia/clipboard.jsonl", "notes/my-password-list.txt", ".env"] {
+            assert!(private_place(p), "{p}");
+        }
+        for p in [".config", ".local", ".local/share", ".var/app", "snap", ".cargo", ".bashrc"] {
+            assert!(!private_place(p), "{p}");
         }
     }
 
