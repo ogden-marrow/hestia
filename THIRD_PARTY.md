@@ -62,7 +62,7 @@ Where a crate offers a choice (`OR`), Hestia uses the permissive alternative. Th
 | cc | 1.11.1 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
-| chrono | 0.4.45 | MIT OR Apache-2.0 |
+| chrono | 0.4.46 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
 | clap | 4.6.10 | MIT OR Apache-2.0 |
 | clap_builder | 4.6.10 | MIT OR Apache-2.0 |
