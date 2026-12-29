@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # setup-user.sh (also installed as `hestia-setup`) — the per-person part of installing Hestia: seed the home repository
-# setting, write the systemd user units that run the nightly scan, the morning note, the tray, the machine watcher and the weekly restore rehearsal, and
+# setting, write the systemd user units that run the nightly scan, the morning note, the tray, the machine watcher, the weekly restore rehearsal and the daily update check (which does nothing unless automatic updates are turned on), and
 # enable them. install.sh calls this; a .deb install (which can only put files under /usr) tells you to run `hestia-setup` once.
 # It is safe to run again. It lives next to the units' templates (./systemd) and the programs (../../bin).
 #   HESTIA_HOME=~/Home hestia-setup     # the first value of the home repository setting; never overwrites one that is set
@@ -43,7 +43,7 @@ systemctl --user enable hestia-models.socket
 case "$changed" in *" hestia-models.socket "*) systemctl --user restart hestia-models.socket ;; *) systemctl --user start hestia-models.socket ;; esac
 # Each timer is enabled and started. Restarted only when its unit file changed: a running timer keeps its old schedule until
 # restarted, and restarting one whose file is the same would only reset its countdown (an update must not disturb the backup).
-for t in lifestream-nightly.timer lifestream-morning.timer hestia-watch.timer hestia-rehearse.timer; do
+for t in lifestream-nightly.timer lifestream-morning.timer hestia-watch.timer hestia-rehearse.timer hestia-update.timer; do
   systemctl --user enable "$t"
   case "$changed" in *" $t "*) systemctl --user restart "$t" ;; *) systemctl --user start "$t" ;; esac
 done

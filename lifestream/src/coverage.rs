@@ -150,10 +150,15 @@ impl Where {
     }
 }
 
-/// The current capture list of this machine: its lines under `~`, as home-relative paths. Missing or unreadable: empty.
-fn capture_list(w: &Where) -> Vec<String> {
+/// The home repository of this home folder: `home=` in its settings file, else `Home` in it.
+pub(crate) fn repo_of(w: &Where) -> PathBuf {
     let settings = fs::read_to_string(w.home.join(".config/hestia/settings")).ok();
-    let repo = settings.and_then(|t| crate::parse_settings_home(&t, &w.home)).unwrap_or_else(|| w.home.join("Home"));
+    settings.and_then(|t| crate::parse_settings_home(&t, &w.home)).unwrap_or_else(|| w.home.join("Home"))
+}
+
+/// The current capture list of this machine: its lines under `~`, as home-relative paths. Missing or unreadable: empty.
+pub(crate) fn capture_list(w: &Where) -> Vec<String> {
+    let repo = repo_of(w);
     let osdir = repo.join("applications/linux").join(&w.os.0);
     let mut cands = vec![osdir.join(&w.os.1)];
     // like watch.sh: a new OS version starts from the nearest other version's list (newest first here)
@@ -186,7 +191,7 @@ fn capture_list(w: &Where) -> Vec<String> {
 }
 
 /// Is `rel` captured: listed itself, or inside a listed folder?
-fn covered_by(list: &[String], rel: &str) -> bool {
+pub(crate) fn covered_by(list: &[String], rel: &str) -> bool {
     list.iter().any(|l| rel == l || rel.strip_prefix(l.as_str()).is_some_and(|r| r.starts_with('/')))
 }
 

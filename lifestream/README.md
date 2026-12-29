@@ -186,6 +186,48 @@ Summary (always last): `covered` = places that exist here and are captured (a li
 
 What is compared: the capture list of this machine (`<home repo>/applications/linux/<ID>/<VERSION_ID>/capture-paths.txt`, the home repository from `home=` in `~/.config/hestia/settings`, else `~/Home`; a new OS version uses the nearest other version's list, like `watch.sh`; no list means nothing is captured) against ONE table in `lifestream/src/coverage.rs`: shell files, git config, settings of installed apps, user fonts, themes and icons, the Steam library list. An app's settings are suggested only when the app is installed (a program of that name on `PATH`, or a `.desktop` entry named for it). Only places that exist, are non-empty and readable are suggested; a link must resolve inside the home folder; a folder over 50 MB, 2000 entries or 4 levels is not suggested. Anything `deny::capture_refused` refuses is never named. Adding stays the existing add-path flow (which checks the deny-list again). Never printed: file contents.
 
+## The whole computer (`lifestream survey`)
+
+```
+lifestream survey [--home DIR] [--share DIR] [--limit N] [--seconds S]
+```
+
+Looks over the **whole** home folder (#331, slice 1) and sorts every area into one class. Read-only: names, types and sizes, never a file's contents. It prints **one JSON object per area, then one summary line**, nothing else on stdout; exit 0, or 1 when the home folder cannot be opened.
+
+- `--home`: the folder to look at (default `$HOME`). With it, `--share` defaults to `<DIR>/.local/share`, so looking elsewhere never replaces your own cached result.
+- `--share`: the data folder (default `$XDG_DATA_HOME` or `~/.local/share`); the left-out lists are read from `<share>/hestia/` and the result is cached there.
+- `--limit`: at most this many areas (default 500, clamped to 1..=5000, and 1 MB of output). The summary always counts everything.
+- `--seconds`: the time budget (default 60, at most 3600).
+
+```
+{"path":".config/htop","class":"uncovered","bytes":1204,"why":"Settings that are not backed up yet, small enough to add","suggest":true}
+{"path":".ssh","class":"private","bytes":null,"why":"Private: it can hold keys, sign-ins or passwords, so Hestia never opens or backs it up","suggest":false}
+{"path":".local/share/Steam","class":"bulk","bytes":712000000000,"why":"Games: large data that is not backed up; only its size is looked at","suggest":false}
+{"event":"summary","partial":false,"totals":{"uncovered":{"areas":1,"bytes":1204,"unmeasured":0},...},"suggested":1,"installed":{"packages":2100,"snaps":14,"flatpaks":3,"apps":120,"cargo_programs":5},"entries":412345}
+```
+
+| field | meaning |
+|---|---|
+| `path` | relative to the home folder; `null` when it cannot be shown safely (the rule of `left-out`: no `..`, control or direction characters, backslash, or over 240 characters; never cleaned) |
+| `class` | `uncovered`, `left_out`, `backed_up`, `private`, `bulk`. Lines are printed in that order, suggestions first, then biggest first. New classes may be added |
+| `bytes` | size of the files in the area, without private places, links and other filesystems; `null` when not measured (private, a link, another drive, out of budget, cannot be opened, a left-out item) |
+| `why` | one plain sentence, fixed words (or the `left-out` sentence for `left_out`) |
+| `suggest` | `true` only for an `uncovered` place where settings live (hidden files and folders; under `.local` only `bin` and the fonts, themes, icons, applications, GNOME Shell and Files folders), at most 50 MB, 2000 entries and 4 levels, not empty, with nothing private, unreadable, mounted or sign-in-like (by name) inside. `~/` + `path` is what the add-path flow takes |
+
+Summary: `partial` is `true` when anything was not looked at or measured because of a budget or cap; `totals` has `areas`, `bytes` (of those measured) and `unmeasured` for each class; `suggested`; `entries` looked at; `installed` counts names only (`packages` = dpkg, `snaps`, `flatpaks`, `apps` = menu entries, `cargo_programs`; `null` = cannot be counted here).
+
+**What an area is.** A top-level entry of the home folder. Folders that only hold other things are opened instead: `.config`, `.local`, `.local/share`, `.local/state`, `.var`, `.var/app`, `snap`, `.cargo`, the home repository, and any folder holding a listed or private path. Classes:
+
+- `private`: the never-capture list (`deny.rs`) and your `sensitive = true` / `[secrets]` rules in `manifest/rules.toml`. Named, never opened; also skipped, unnamed, at any depth inside other areas.
+- `backed_up`: on this machine's capture list, or committed in the home repository (an entry with anything uncommitted is `uncovered`). Not a claim that it has been pushed: see `backup-state`.
+- `left_out`: what `lifestream left-out` reports for the last capture.
+- `bulk`: Steam and other game folders, videos, music, pictures, trash, virtual machines, containers, downloaded tools and models, caches and build output. Measured last; a folder too big for the budget has `bytes: null`.
+- `uncovered`: everything else.
+
+No link is followed and no other filesystem entered. Up to 3 million entries, 1 million per area, 64 levels, 10000 entries per opened folder, 5000 areas.
+
+**The cache**, `<share>/hestia/survey.json` (mode 600, written whole): `{"at":"<RFC3339>","areas":[...all areas, the fields above],"summary":{...the summary without "event"}}`. It lists file names, so it stays on this computer: it is never written inside the home repository and `.local/share/hestia` is on the never-capture list.
+
 ## Left out and why (`lifestream left-out`)
 
 ```
@@ -265,7 +307,7 @@ Each item:
 |---|---|
 | `id` | stable string for this event (a key for the UI; not a hash) |
 | `at` | RFC3339 UTC, whole seconds |
-| `kind` | `filed`, `moved`, `renamed`, `folder_created`, `undone`, `backup_saved`, `backup_failed`, `question_asked`, `question_answered`. Reserved, not emitted yet because nothing records it: `scan` |
+| `kind` | `filed`, `moved`, `renamed`, `folder_created`, `undone`, `backup_saved`, `backup_failed`, `question_asked`, `question_answered`, `hestia_updated` (actor `hestia_rule`, "Hestia updated itself"). Reserved, not emitted yet because nothing records it: `scan` |
 | `actor` | `hestia_rule`, `model`, `you`, `watcher`, or `unknown` (a journal line from before actors were recorded whose record is gone) |
 | `reason` | one plain sentence: `rule: pdf downloads`, `both models agreed: invoice`, `you answered: Taxes`, `you pressed Undo` |
 | `summary` | plain words, no jargon or hashes: `Filed 3 files into Documents/Finance`, `Renamed the folder Old to Older`, `Moved 3 items into Archive`, `Backup saved 12 changes` |
@@ -324,10 +366,11 @@ The journal format (`moves.jsonl`) gained `actor` and `reason` on every line; ol
 lifestream update check [--source DIR]
 lifestream update apply
 lifestream update rollback
+lifestream update auto status|on|off|run
 ```
 
-What Settings > About calls (#265). Nothing here runs by itself and nothing is sent anywhere: the only network use is a
-`git fetch` of the public repository.
+What Settings > About calls (#265). Only `auto` (below, off by default) ever runs by itself. Nothing about you is sent
+anywhere: the network use is a `git fetch` of the public repository and, for automatic updates, a read of its check results.
 
 **Where things are.** `install.sh` puts every build in its own folder, `<prefix>/lib/hestia/builds/<date>-<build id>/`
 (`bin/`, `libexec/`, `build-info.json`). `<prefix>/lib/hestia/current` and `previous` are links to two of them; the
@@ -372,8 +415,11 @@ touches the working tree.
 {"event":"step","step":"build","pct":15}        (then more build events, up to 75, as cargo compiles)
 {"event":"step","step":"test","pct":80}
 {"event":"step","step":"switch","pct":90}
-{"event":"updated","from":"9641b2ee","to":"ac5f019a"}
+{"event":"updated","from":"9641b2ee","to":"ac5f019a","needs_relogin":false}
 ```
+
+`needs_relogin` is true when the GNOME Shell extension's files changed: on Wayland the shell keeps running the old code
+until the person logs out.
 
 or, at any point, a last line `{"event":"failed","message":"<one plain sentence>"}`. Before any step it refuses (and
 changes nothing) when: a backup (`watch.sh`) or a restore check (`rehearse.sh`) holds its lock (the same `flock` files in
@@ -392,3 +438,35 @@ installed and running. The app itself keeps running the old program until it is 
 `{"event":"rolled_back","from":"ac5f019a","to":"9641b2ee"}`, or `failed` ("There is no earlier version to go back to."). It
 swaps `current` and `previous`, so the build it leaves is kept and a later update or rollback can return to it. The desktop
 entry, icons and extension stay as the newer build installed them. `uninstall.sh` removes every build folder and install.json.
+
+### `auto`: automatic updates, off unless turned on
+
+The setting is `auto_update=on|off` in `~/.config/hestia/settings`; only an explicit `on` counts. `on` and `off` write it
+(every other line is kept). Anything else that rewrites that file must keep the line.
+
+`status`, `on` and `off` print one JSON line:
+
+```json
+{"enabled":true,"last_check":"2027-01-02T03:04:05Z","last_result":"deferred","last_updated":null,"reason":"The computer is busy; Hestia will update at a quieter moment."}
+```
+
+- `enabled`: the setting.
+- `last_check`: when `run` last looked for a new version (RFC 3339, UTC), or `null`.
+- `last_result`: `null`, `up_to_date`, `updated`, `deferred` (not now, nothing wrong with trying again) or `failed`.
+- `last_updated`: when it last updated by itself, or `null`.
+- `reason`: one plain sentence for `deferred` and `failed`, otherwise `null`.
+
+`run` (what `hestia-update.timer` calls, daily, only on mains power) does nothing while off: no network use, nothing
+written. While on it may print the `apply` events first; its last line is always the status line. Exit 1 only when an
+update was tried and failed. It updates only when all of these hold:
+
+- `check` says newer, and the commit was not one that failed to build or start, or one you rolled back;
+- the computer is plugged in and quiet (`libexec/hestia/quiet.sh`, the watcher's rule);
+- every check run GitHub lists for that exact commit (public API, no token) is completed with success, and CI's
+  `build-test`, `dependencies`, `privacy` and `shell` are among them;
+- no backup, restore check or update holds its lock, and the folder is on `main` with nothing of its own, untracked
+  files included (`.claude/`, which is never built, is not counted).
+
+It then installs that commit and no other, building at nice 19 and idle I/O with `CARGO_BUILD_JOBS` at most half the cores
+and at most 4. Afterwards: one desktop notification (none with `notifications=off`), and a `hestia_updated` item in the
+feed. State is in `auto-update.json` and `auto-updates.jsonl` in Hestia's data folder.

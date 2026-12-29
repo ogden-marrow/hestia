@@ -147,7 +147,7 @@ pub fn panels(s: &State) -> Vec<El> {
                 .fill(if on { t.control_off } else { rune::Color::TRANSPARENT })
                 .on_press(move |s: &mut State| { s.stab = i; if i == 6 && s.dom_edit.id.is_empty() { s.select_domain(0) }
                     if i == 7 { crate::account::refresh_status(s) }
-                    if i == 8 && s.update.lock().map(|u| u.check.is_none() && !u.checking).unwrap_or(false) { s.update_check() } })
+                    if i == 8 { if s.update.lock().map(|u| u.check.is_none() && !u.checking).unwrap_or(false) { s.update_check() } s.auto_refresh() } })
                 .child(text(name.to_string()).font(style(&d, type_::LABEL)).color(t.text)),
         );
     }
@@ -260,7 +260,8 @@ pub fn panels(s: &State) -> Vec<El> {
                 .child(setting(&d, "Welcome tour", "The short introduction shown the first time Hestia opens.",
                     crate::questions::button(&d, "tour", "Show it again".into(), false, |s: &mut State| crate::welcome::open(s))))
                 .child(shortcuts(&d))
-                .child(setting(&d, "Models", "Two small local models suggest labels for folders. Nothing leaves this computer.", text("local").font(style(&d, type_::LABEL)).color(t.text_secondary)));
+                .child(col().w_full().gap(d.gap()).py(d.gap() * 1.5).child(text("Models").font(style(&d, type_::BODY)).color(t.text))
+                    .child(crate::models_ui::section(s, &d)).child(crate::models_ui::setting_fields(s, &d)));
         }
     }
     if !s.msg.is_empty() {

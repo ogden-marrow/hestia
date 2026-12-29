@@ -75,6 +75,9 @@ mutate "the rehearsal accepts restored content that differs from the repository"
 mutate "an update runs while a backup holds its lock"     lifestream/src/update.rs 'Err(TryLockError::WouldBlock) => return Err(busy),' 'Err(TryLockError::WouldBlock) => continue,' bash tests/update.sh
 mutate "an update switches to a build that does not start" lifestream/src/update.rs 'if install_sh(out, &src, &prefix, &["--smoke", &d], None).is_none() {' 'if false {' bash tests/update.sh
 mutate "updates keep every old build"                      lifestream/src/update.rs 'if !kept.contains(' 'if false && !kept.contains(' bash tests/update.sh
+mutate "automatic updates ignore the checks"             lifestream/src/autoupdate.rs 'if all_green(&v, commit) { Ok(()) } else { Err(NOT_PASSED) }' 'let _ = (all_green(&v, commit), NOT_PASSED); Ok(())' bash tests/auto-update.sh
+mutate "automatic updates run although turned off"         lifestream/src/autoupdate.rs 'if !enabled() {' 'if false {' bash tests/auto-update.sh
+mutate "automatic updates install whatever main moved to"  lifestream/src/autoupdate.rs 'update::apply_to(out, Some(&target))' 'update::apply_to(out, None)' bash tests/auto-update.sh
 mutate "the models default back to the system Ollama's port" lifestream/src/models.rs 'pub const DEFAULT_HOST: &str = "http://127.0.0.1:11436";' 'pub const DEFAULT_HOST: &str = "http://127.0.0.1:11434";' rs defaults_are_hestias_own_runtime
 mutate "a busy graphics card no longer defers a model load" lifestream/src/models.rs 'if let Gpu::Busy(why) = gpu_check(drm) {' 'if let Gpu::Busy(why) = Gpu::Unknown {' cargo test -p lifestream --test models a_busy_graphics_card
 mutate "models pull accepts any model name"                lifestream/src/models.rs 'listed || name == embed_model_from(settings)' 'true || name == embed_model_from(settings)' cargo test -p lifestream --test models pull_goes_only
@@ -88,6 +91,9 @@ mutate "adding a game to Steam modifies an existing entry"  lifestream/src/steam
 mutate "the repository size warning notifies below 90%"    lifestream/src/reposize.rs 'pub const NOTIFY_PERCENT: u64 = 90;' 'pub const NOTIFY_PERCENT: u64 = 50;' rs the_size_
 mutate "the repository size list shows an unsafe path"     lifestream/src/reposize.rs 'let Some(path) = crate::leftout::shown(path) else { continue };' 'let path = path.to_string();' rs largest_never_lists_unsafe_paths
 mutate "a GitHub size rejection is not told from other failures" packaging/libexec/watch.sh 'die "$1 refused: a file is too big for GitHub (its size limit)" ;; esac' 'true ;; esac' bash tests/watcher-failures.sh
+
+mutate "the whole-computer survey opens private places"   lifestream/src/survey.rs 'if self.private(&frel) {' 'if false && self.private(&frel) {' rs private_places_are_never_entered
+mutate "a survey out of budget reports a guessed size"    lifestream/src/survey.rs 'a.bytes = s.complete.then_some(s.bytes);' 'a.bytes = Some(s.bytes);' rs a_used_up_budget_says_partial
 
 echo; echo "killed $killed, survived $survived"
 [ "$survived" = 0 ]

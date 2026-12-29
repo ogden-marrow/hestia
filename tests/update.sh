@@ -91,7 +91,7 @@ git -C "$src" checkout -q -- CHANGELOG.md
 : > "$T/calls.log"
 out="$("$LS" update apply)" || fail "apply failed: $out $(tail -5 "$XDG_DATA_HOME/hestia/update.log" 2>&1)"
 [ "$(printf '%s\n' "$out" | grep -o '"step":"[a-z]*"' | uniq | sed 's/"step"://; s/"//g' | paste -sd,)" = "fetch,build,test,switch" ] || fail "the steps are not fetch, build, test, switch: $out"
-[ "$(printf '%s\n' "$out" | tail -1)" = "{\"event\":\"updated\",\"from\":\"$A\",\"to\":\"$B\"}" ] || fail "no updated event from A to B: $out"
+[ "$(printf '%s\n' "$out" | tail -1)" = "{\"event\":\"updated\",\"from\":\"$A\",\"needs_relogin\":false,\"to\":\"$B\"}" ] || fail "no updated event from A to B: $out"
 [ "$(id "$src")" = "$B" ] && [ "$(installed)" = "$B" ] || fail "the checkout or install.json is not at the new build"
 [ "$(build_of current)" = "$B" ] && [ "$(build_of previous)" = "$A" ] && [ "$(builds)" = 2 ] || fail "after an update: current $(build_of current), previous $(build_of previous), $(builds) builds"
 "$LS" --version >/dev/null || fail "the updated lifestream does not run"

@@ -1,4 +1,5 @@
-//! Updating Hestia from where it was installed (#265). The app's Settings > About calls these; nothing here runs by itself.
+//! Updating Hestia from where it was installed (#265). The app's Settings > About calls these; the only thing that runs by itself
+//! is `autoupdate.rs` (off unless the person turned it on), which goes through the same `apply_to`.
 //!
 //! Layout made by `install.sh`: every build is its own folder, `<prefix>/lib/hestia/builds/<date>-<build id>/` (bin/ and libexec/),
 //! `current` and `previous` are links to two of them, and the installed programs (`<prefix>/bin/*`) and scripts
@@ -58,7 +59,7 @@ pub fn read_install() -> Option<Install> {
     serde_json::from_str(&fs::read_to_string(install_json()?).ok()?).ok()
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -71,7 +72,7 @@ fn git_cmd(dir: &Path) -> Command {
 }
 
 /// stdout of a git command that must work, trimmed; Err carries git's first complaint (for the log, never shown as is).
-fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
     match git_cmd(dir).args(args).output() {
         Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
         Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("git failed").to_string()),
@@ -80,19 +81,24 @@ fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
 }
 
 /// Runs a command, killing it (and what it started) after `limit`. Ok(true) if it exited 0.
-fn run_with_timeout(mut c: Command, limit: Duration) -> std::io::Result<bool> {
+fn run_with_timeout(c: Command, limit: Duration) -> std::io::Result<bool> {
+    Ok(exit_code_within(c, limit)? == Some(0))
+}
+
+/// The exit code of a command given `limit` to finish (None when it was killed for taking longer, or by a signal).
+pub(crate) fn exit_code_within(mut c: Command, limit: Duration) -> std::io::Result<Option<i32>> {
     use std::os::unix::process::CommandExt;
     let mut child = c.stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()?;
     let start = Instant::now();
     loop {
         if let Some(s) = child.try_wait()? {
-            return Ok(s.success());
+            return Ok(s.code());
         }
         if start.elapsed() > limit {
             let _ = Command::new("kill").arg("-KILL").arg(format!("-{}", child.id())).status();
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -313,61 +319,144 @@ fn install_sh(out: &mut impl Write, src: &Path, prefix: &Path, args: &[&str], pr
     ok.then_some(stdout)
 }
 
+/// Why an update did not happen, for the automatic updater.
+pub(crate) enum Failure {
+    /// nothing was wrong with the new version (something is busy, or the folder is not as it must be): try again later
+    Refused(String),
+    /// the new version did not build or did not start: trying the same commit again is pointless
+    Bad(String),
+    /// the switch itself did not finish
+    Switch(String),
+}
+
+pub(crate) struct Applied {
+    pub from: String,
+    pub to: String,
+    /// the GNOME Shell extension's files changed: the shell keeps running the old code until the person logs out (Wayland)
+    pub needs_relogin: bool,
+}
+
 /// `lifestream update apply`: JSON lines on `out`; true when the new build is installed.
 pub fn apply(out: &mut impl Write) -> bool {
-    let Some(inst) = read_install() else { return failed(out, NOT_INSTALLED) };
+    apply_to(out, None).is_ok()
+}
+
+fn refused(out: &mut impl Write, m: &str) -> Failure {
+    failed(out, m);
+    Failure::Refused(m.to_string())
+}
+
+const NOT_BUILT: &str = "The new version did not build, so Hestia kept the version you have. The details are in update.log.";
+
+/// The one apply path. With `target` (a full commit id, the automatic updater) exactly that commit is built and installed,
+/// whatever `main` has moved to since, and the folder must hold nothing of its own at all, untracked files included.
+pub(crate) fn apply_to(out: &mut impl Write, target: Option<&str>) -> std::result::Result<Applied, Failure> {
+    let Some(inst) = read_install() else { return Err(refused(out, NOT_INSTALLED)) };
     if inst.source != "checkout" {
         // TODO(#244): download, verify and stage a signed release here, then the same smoke and switch.
-        return failed(out, RELEASE);
+        return Err(refused(out, RELEASE));
     }
     let _locks = match take_locks() {
         Ok(l) => l,
-        Err(m) => return failed(out, m),
+        Err(m) => return Err(refused(out, m)),
     };
     let (src, prefix) = (inst.source_dir.clone(), inst.prefix.clone());
     if let Err(m) = verify_source(&src) {
-        return failed(out, m);
+        return Err(refused(out, m));
     }
     if git(&src, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref() != Ok("main") {
-        return failed(out, "The folder Hestia was installed from is not on the main branch, so it was not updated.");
+        return Err(refused(out, "The folder Hestia was installed from is not on the main branch, so it was not updated."));
     }
-    match git(&src, &["status", "--porcelain", "--untracked-files=no"]) {
+    let untracked = if target.is_some() { "--untracked-files=normal" } else { "--untracked-files=no" };
+    // `.claude/` is where coding assistants keep their own working copies inside a checkout; nothing in it is built
+    match git(&src, &["status", "--porcelain", untracked, "--", ".", ":(exclude).claude"]) {
         Ok(s) if s.is_empty() => {}
-        _ => return failed(out, "The folder Hestia was installed from has changes of its own, so it was not updated. Nothing was changed."),
+        _ => return Err(refused(out, "The folder Hestia was installed from has changes of its own, so it was not updated. Nothing was changed.")),
     }
     step(out, "fetch", 5);
     if let Err(m) = fetch(&src) {
-        return failed(out, m);
+        return Err(refused(out, m));
     }
+    let rev = match target {
+        None => "refs/remotes/origin/main",
+        Some(t) if git(&src, &["merge-base", "--is-ancestor", t, "refs/remotes/origin/main"]).is_ok() => t,
+        Some(_) => return Err(refused(out, "The version that was checked is no longer on the public repository, so nothing was installed.")),
+    };
     // fast-forward only: never a reset, never a merge commit, never a force
-    if git(&src, &["merge", "--ff-only", "--quiet", "refs/remotes/origin/main"]).is_err() {
-        return failed(out, "The folder Hestia was installed from has commits of its own that are not on the public repository, so it was not updated.");
+    if git(&src, &["merge", "--ff-only", "--quiet", rev]).is_err() {
+        return Err(refused(out, "The folder Hestia was installed from has commits of its own that are not on the public repository, so it was not updated."));
+    }
+    let at_target = |dir: &Path| target.is_none_or(|t| git(dir, &["rev-parse", "HEAD"]).as_deref() == Ok(t));
+    if !at_target(&src) {
+        return Err(refused(out, "The folder Hestia was installed from is ahead of the version that was checked, so nothing was installed."));
     }
     if short(&src, "HEAD").as_deref() == Some(inst.build_id.as_str()) {
-        return failed(out, "Hestia is already up to date; there was nothing to install.");
+        return Err(refused(out, "Hestia is already up to date; there was nothing to install."));
+    }
+    // a missing compiler says nothing about the new version: do not hold it against this commit
+    if target.is_some() && !src.join("bin").is_dir() && !Command::new("cargo").arg("--version").current_dir(&src).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+        return Err(refused(out, "Hestia could not find the tools it is built with (cargo), so it was not updated."));
     }
     step(out, "build", 15);
     let total = fs::read_to_string(src.join("Cargo.lock")).map(|s| s.matches("[[package]]").count()).unwrap_or(400);
+    let bad = |out: &mut _, m: &str| {
+        failed(out, m);
+        Failure::Bad(m.to_string())
+    };
     let Some(staged) = install_sh(out, &src, &prefix, &["--stage"], Some((15, 75, total))) else {
-        return failed(out, "The new version did not build, so Hestia kept the version you have. The details are in update.log.");
+        return Err(bad(out, NOT_BUILT));
     };
     let dir = PathBuf::from(staged.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim());
     if !own_build(&prefix, &dir) {
-        return failed(out, "The new version did not build, so Hestia kept the version you have. The details are in update.log.");
+        return Err(bad(out, NOT_BUILT));
+    }
+    // the person may have worked in the folder while it built: only the checked commit, unchanged, is ever switched on
+    if let Some(t) = target {
+        let built = build_info(&dir).map(|b| b.build_id).unwrap_or_default();
+        if !at_target(&src) || short(&src, t).as_deref() != Some(built.as_str()) {
+            discard(&prefix, &dir);
+            return Err(refused(out, "The folder Hestia was installed from changed while the new version was built, so nothing was installed."));
+        }
     }
     step(out, "test", 80);
     let d = dir.to_string_lossy().to_string();
     if install_sh(out, &src, &prefix, &["--smoke", &d], None).is_none() {
         discard(&prefix, &dir);
-        return failed(out, "The new version did not start properly, so Hestia kept the version you have.");
+        return Err(bad(out, "The new version did not start properly, so Hestia kept the version you have."));
     }
+    let needs_relogin = extension_changed(&src);
     step(out, "switch", 90);
     if install_sh(out, &src, &prefix, &["--activate", &d], None).is_none() || current(&prefix).as_deref() != Some(dir.as_path()) {
-        return failed(out, "The new version could not be switched on, so Hestia kept the version you have. The details are in update.log.");
+        let m = "The new version could not be switched on, so Hestia kept the version you have. The details are in update.log.";
+        failed(out, m);
+        return Err(Failure::Switch(m.to_string()));
     }
     let to = build_info(&dir).map(|b| b.build_id).unwrap_or_default();
-    emit(out, json!({"event": "updated", "from": inst.build_id, "to": to}));
-    true
+    emit(out, json!({"event": "updated", "from": inst.build_id, "to": to, "needs_relogin": needs_relogin}));
+    Ok(Applied { from: inst.build_id, to, needs_relogin })
+}
+
+const EXTENSION: &str = "gnome-extension/hestia-clipboard@hestia.app";
+
+/// Do the extension files about to be installed differ from the installed ones? (compiled schemas are made at install)
+fn extension_changed(src: &Path) -> bool {
+    fn files(root: &Path, dir: &Path, found: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files(root, &p, found);
+            } else if e.file_name() != "gschemas.compiled" {
+                found.insert(p.strip_prefix(root).unwrap_or(&p).to_path_buf(), fs::read(&p).unwrap_or_default());
+            }
+        }
+    }
+    let read = |root: PathBuf| {
+        let mut found = Default::default();
+        files(&root, &root, &mut found);
+        found
+    };
+    let Some(share) = share_dir() else { return false };
+    read(src.join("packaging").join(EXTENSION)) != read(share.join("gnome-shell/extensions/hestia-clipboard@hestia.app"))
 }
 
 /// `lifestream update rollback`: back to the kept previous build (the build it replaces becomes the kept one).
@@ -389,6 +478,8 @@ pub fn rollback(out: &mut impl Write) -> bool {
         return failed(out, "Hestia could not go back to the earlier version. The details are in update.log.");
     }
     let to = build_info(&prev).map(|b| b.build_id).unwrap_or_default();
+    // the person went back on purpose: the automatic updater must not put the same version straight back
+    crate::autoupdate::hold(&inst.build_id);
     emit(out, json!({"event": "rolled_back", "from": inst.build_id, "to": to}));
     true
 }

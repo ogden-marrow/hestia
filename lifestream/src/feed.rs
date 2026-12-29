@@ -35,7 +35,7 @@ pub struct Item {
     pub id: String,
     /// RFC3339, UTC
     pub at: String,
-    /// filed | moved | renamed | folder_created | steam_added | undone | backup_saved | backup_failed | question_asked | question_answered
+    /// filed | moved | renamed | folder_created | steam_added | undone | backup_saved | backup_failed | question_asked | question_answered | hestia_updated
     /// (reserved: scan)
     pub kind: &'static str,
     /// hestia_rule | model | you | watcher | unknown
@@ -394,6 +394,27 @@ fn watch_items(home: &Path, history: &Path, out: &mut Vec<Item>) {
     }
 }
 
+/// `<share>/hestia/auto-updates.jsonl`, one line each time Hestia updated itself (`autoupdate.rs`). Only the time is used.
+fn update_items(history: &Path, out: &mut Vec<Item>) {
+    for l in tail_lines(history) {
+        let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+        let Some(when) = parse_time(&v["at"]) else { continue };
+        out.push(Item {
+            id: format!("update:{}", rfc(when)),
+            at: rfc(when),
+            kind: "hestia_updated",
+            actor: "hestia_rule",
+            reason: "automatic updates are on".into(),
+            summary: "Hestia updated itself".into(),
+            count: 1,
+            paths: vec![],
+            undoable: false,
+            batch: None,
+            when,
+        });
+    }
+}
+
 /// The kind label as plain words: `finance/tax_returns` -> `tax returns`.
 fn label_of(choice: &str) -> String {
     name_of(choice).replace(['-', '_'], " ")
@@ -485,6 +506,7 @@ pub fn feed(home: &Path, stream: &Path, history: &Path, opts: &Opts) -> Vec<Item
     undone_items(home, stream, &mut items);
     steam_items(stream, &mut items);
     watch_items(home, history, &mut items);
+    update_items(&history.with_file_name(crate::autoupdate::HISTORY), &mut items);
     if let Some(since) = opts.since {
         items.retain(|i| i.when >= since);
     }
