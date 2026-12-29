@@ -274,7 +274,7 @@ Keys, in order:
 | `data` | the folders, below |
 | `launcher` | `local_entry`: the launcher file that goes to the Trash (`~/...`) |
 | `handover` | `steam`: `steam://uninstall/APPID` |
-| `asks_password` | the system will show its own password prompt (apt and snap through pkexec; a system flatpak through polkit) |
+| `needs_admin` | the system will ask for an administrator in its own prompt (apt and snap through pkexec; a system flatpak through polkit) |
 | `reinstall` | how to get it back (`sudo apt install gimp`, `flatpak install --user flathub org.x.App`, ...) |
 | `warnings` | plain sentences to show before confirming |
 | `digest` | SHA-256 of everything that decides what happens (not folder sizes); `""` when not removable |
@@ -308,7 +308,7 @@ A folder is ticked only when it is certainly this app's: the flatpak or snap fol
 ### Events
 
 ```json
-{"event":"removing","name":"Paint","asks_password":true}
+{"event":"removing","name":"Paint","needs_admin":true}
 {"event":"removed","name":"Paint","batch":"2027-01-15T08:00:00.000000005Z","trashed":[{"path":"~/.config/org.example.Paint","bytes":4096}],"deleted":[{"path":"~/.cache/paint","bytes":10}],"kept":[],"problems":[],"reinstall":"sudo apt install paint"}
 {"event":"handover","name":"Fishton","url":"steam://uninstall/42","batch":"..."}
 {"event":"failed","kind":"changed","message":"What would be removed has changed since you looked, so nothing was removed. Look at the list again"}

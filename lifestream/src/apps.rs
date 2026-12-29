@@ -144,7 +144,7 @@ pub struct Plan {
     pub launcher: Option<String>,
     /// the address that hands the removal to Steam
     pub handover: Option<String>,
-    pub asks_password: bool,
+    pub needs_admin: bool,
     pub reinstall: String,
     pub warnings: Vec<String>,
     /// give this to `remove`; empty when not removable
@@ -507,7 +507,7 @@ fn plan_apt(env: &Env, p: &mut Plan, e: &Entry) -> Result<()> {
     }
     p.action = if p.full { "apt_purge" } else { "apt_remove" };
     p.command = [&["pkexec", "/usr/bin/apt-get"], opts.as_slice(), &[verb, "-y"], names.as_slice()].concat().iter().map(|s| s.to_string()).collect();
-    p.asks_password = true;
+    p.needs_admin = true;
     if p.full {
         p.warnings.push("Its system-wide settings are removed for good (apt purge), which may include data it keeps outside your home folder".into());
     }
@@ -594,7 +594,7 @@ fn plan_flatpak(env: &Env, p: &mut Plan, e: &Entry, user: bool) -> Result<()> {
     };
     p.action = "flatpak_uninstall";
     p.command = ["flatpak", "uninstall", scope, "-y", "--noninteractive", &app].map(String::from).to_vec();
-    p.asks_password = !user;
+    p.needs_admin = !user;
     let data = env.home.join(".var/app").join(&app);
     if fs::symlink_metadata(&data).is_ok() {
         // the same application installed both for everyone and for this person shares one data folder
@@ -639,7 +639,7 @@ fn plan_snap(env: &Env, p: &mut Plan, e: &Entry) -> Result<()> {
     p.action = "snap_remove";
     let purge: &[&str] = if p.full { &["--purge"] } else { &[] };
     p.command = [&["pkexec", "/usr/bin/snap", "remove"], purge, &[name.as_str()]].concat().iter().map(|s| s.to_string()).collect();
-    p.asks_password = true;
+    p.needs_admin = true;
     p.warnings.push(if p.full {
         "Its system-wide data is deleted for good".into()
     } else {
@@ -848,7 +848,7 @@ pub fn remove(env: &Env, id: &str, digest: &str, full: bool, out: &mut dyn Write
     }
     let mut record = journal(env)?;
     let batch = env.now.to_rfc3339_opts(SecondsFormat::Nanos, true);
-    crate::auth::emit(out, json!({"event": "removing", "name": p.name, "asks_password": p.asks_password}));
+    crate::auth::emit(out, json!({"event": "removing", "name": p.name, "needs_admin": p.needs_admin}));
     let mut line = json!({"batch": batch, "kind": "app_removed", "name": p.name, "source": p.source, "target": p.target, "packages": p.packages, "full": p.full, "reinstall": p.reinstall, "actor": "you"});
 
     if let Some(url) = &p.handover {

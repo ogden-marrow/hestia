@@ -238,7 +238,8 @@ fn apt_lists_the_app_and_only_what_it_leaves_unused() {
     fx.fake.borrow_mut().old = vec!["libold1"];
     let p = fx.plan("org.example.Paint.desktop", false);
     assert!(p.removable, "{:?}", p.refusal);
-    assert_eq!((p.source, p.action, p.asks_password), ("apt", "apt_remove", true));
+    assert_eq!((p.source, p.action), ("apt", "apt_remove"));
+    assert!(p.needs_admin);
     assert_eq!(names(&p), ["libpaint1", "paint", "paint-data"]);
     assert_eq!(p.reinstall, "sudo apt install paint");
     assert_eq!(p.command.join(" "), "pkexec /usr/bin/apt-get -o APT::Get::AutomaticRemove=false -o APT::Get::Purge=false remove -y paint libpaint1 paint-data");
@@ -571,7 +572,8 @@ fn flatpak_keeps_data_unless_asked_and_never_deletes_it_for_good() {
     fx.entry(&fx.flatpak, id, "Draw", "/usr/bin/flatpak run org.example.Draw");
     let data = fx.file(".var/app/org.example.Draw/config/c", "c");
     let p = fx.plan(id, false);
-    assert_eq!((p.source, p.action, p.asks_password), ("flatpak", "flatpak_uninstall", false));
+    assert_eq!((p.source, p.action), ("flatpak", "flatpak_uninstall"));
+    assert!(!p.needs_admin, "a flatpak of one's own asks nothing");
     assert_eq!(p.reinstall, "flatpak install --user flathub org.example.Draw");
     fx.go(id, false);
     assert!(data.exists());
