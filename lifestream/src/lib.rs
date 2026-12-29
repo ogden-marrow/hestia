@@ -9,6 +9,7 @@ pub mod answers;
 pub mod appdata;
 pub mod apps;
 pub mod auth;
+pub mod autoupdate;
 pub mod backup;
 pub mod bundle;
 pub mod coverage;
@@ -227,6 +228,38 @@ pub(crate) fn setting_in(text: &str, key: &str) -> Option<String> {
 pub fn setting(key: &str) -> Option<String> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     setting_in(&fs::read_to_string(home.join(".config/hestia/settings")).ok()?, key)
+}
+
+/// The one writer of the settings file: `key=value` takes the place of the first `key=` line (any later ones go, so the one
+/// parser reads exactly this), or is added at the end. Every other line is kept as it is. Replaced atomically.
+pub fn set_setting_in(file: &Path, key: &str, value: &str) -> std::io::Result<()> {
+    let text = match fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e), // never replace a file that could not be read
+    };
+    let prefix = format!("{key}=");
+    let mut lines: Vec<String> = Vec::new();
+    let mut written = false;
+    for l in text.lines() {
+        if !l.starts_with(&prefix) {
+            lines.push(l.to_string());
+        } else if !written {
+            lines.push(format!("{prefix}{value}"));
+            written = true;
+        }
+    }
+    if !written {
+        lines.push(format!("{prefix}{value}"));
+    }
+    if let Some(d) = file.parent() {
+        fs::create_dir_all(d)?;
+    }
+    // a settings file that is a link (kept in a dotfiles folder) stays a link: its target is what gets replaced
+    let real = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let tmp = real.with_extension("new");
+    fs::write(&tmp, lines.join("\n") + "\n")?;
+    fs::rename(&tmp, &real)
 }
 
 /// Where the watcher's data lives: `$XDG_DATA_HOME` (if absolute) or `~/.local/share`.

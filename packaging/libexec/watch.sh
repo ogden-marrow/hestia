@@ -59,16 +59,13 @@ tell() {
 }
 trap tell EXIT
 
-# ---- is the computer quiet enough? (pressure stall info: the share of the last 10 s anything waited)
+# ---- is the computer quiet enough? (quiet.sh, which automatic updates use too)
 # Waiting is never for ever: after HESTIA_MAX_WAIT seconds (6 h) since the last capture it runs anyway.
-psi="${HESTIA_PSI_DIR:-/proc/pressure}"; power="${HESTIA_POWER_DIR:-/sys/class/power_supply}"
-busy() { awk -v max="$2" '/^some/ {split($2,a,"="); exit !(a[2] > max)}' "$psi/$1" 2>/dev/null; }
+. "$libexec/quiet.sh"
 overdue=0; [ "$(( $(date +%s) - $(cat "$state/last-capture" 2>/dev/null || echo 0) ))" -gt "${HESTIA_MAX_WAIT:-21600}" ] && overdue=1
 if [ "${HESTIA_NOW:-0}" != 1 ] && [ "$overdue" = 0 ]; then
-  if busy cpu 25 || busy io 25; then note "busy: waiting for a quieter moment"; exit 0; fi
-  for ac in "$power"/A*/online; do [ -r "$ac" ] && on_ac=$(cat "$ac"); done
-  cap=$(cat "$power"/BAT*/capacity 2>/dev/null | head -1)
-  if [ "${on_ac:-1}" = "0" ] && [ "${cap:-100}" -lt 25 ]; then note "battery low: skipped"; exit 0; fi
+  if computer_busy; then note "busy: waiting for a quieter moment"; exit 0; fi
+  if battery_low; then note "battery low: skipped"; exit 0; fi
 fi
 # git leaves index.lock behind when it is killed. Ours is the only run, so one that is old is stale.
 lock="$(git -C "$repo" rev-parse --git-path index.lock 2>/dev/null)"; case "$lock" in /*) ;; *) lock="$repo/$lock" ;; esac

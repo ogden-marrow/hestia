@@ -337,7 +337,7 @@ Each item:
 |---|---|
 | `id` | stable string for this event (a key for the UI; not a hash) |
 | `at` | RFC3339 UTC, whole seconds |
-| `kind` | `filed`, `moved`, `renamed`, `folder_created`, `steam_added`, `app_removed`, `app_uninstall_asked`, `undone`, `backup_saved`, `backup_failed`, `question_asked`, `question_answered`. Reserved, not emitted yet because nothing records it: `scan` |
+| `kind` | `filed`, `moved`, `renamed`, `folder_created`, `steam_added`, `app_removed`, `app_uninstall_asked`, `undone`, `backup_saved`, `backup_failed`, `question_asked`, `question_answered`, `hestia_updated` (actor `hestia_rule`, "Hestia updated itself"). Reserved, not emitted yet because nothing records it: `scan` |
 | `actor` | `hestia_rule`, `model`, `you`, `watcher`, or `unknown` (a journal line from before actors were recorded whose record is gone) |
 | `reason` | one plain sentence: `rule: pdf downloads`, `both models agreed: invoice`, `you answered: Taxes`, `you pressed Undo` |
 | `summary` | plain words, no jargon or hashes: `Filed 3 files into Documents/Finance`, `Renamed the folder Old to Older`, `Moved 3 items into Archive`, `Backup saved 12 changes` |
@@ -396,10 +396,11 @@ The journal format (`moves.jsonl`) gained `actor` and `reason` on every line; ol
 lifestream update check [--source DIR]
 lifestream update apply
 lifestream update rollback
+lifestream update auto status|on|off|run
 ```
 
-What Settings > About calls (#265). Nothing here runs by itself and nothing is sent anywhere: the only network use is a
-`git fetch` of the public repository.
+What Settings > About calls (#265). Only `auto` (below, off by default) ever runs by itself. Nothing about you is sent
+anywhere: the network use is a `git fetch` of the public repository and, for automatic updates, a read of its check results.
 
 **Where things are.** `install.sh` puts every build in its own folder, `<prefix>/lib/hestia/builds/<date>-<build id>/`
 (`bin/`, `libexec/`, `build-info.json`). `<prefix>/lib/hestia/current` and `previous` are links to two of them; the
@@ -444,8 +445,11 @@ touches the working tree.
 {"event":"step","step":"build","pct":15}        (then more build events, up to 75, as cargo compiles)
 {"event":"step","step":"test","pct":80}
 {"event":"step","step":"switch","pct":90}
-{"event":"updated","from":"9641b2ee","to":"ac5f019a"}
+{"event":"updated","from":"9641b2ee","to":"ac5f019a","needs_relogin":false}
 ```
+
+`needs_relogin` is true when the GNOME Shell extension's files changed: on Wayland the shell keeps running the old code
+until the person logs out.
 
 or, at any point, a last line `{"event":"failed","message":"<one plain sentence>"}`. Before any step it refuses (and
 changes nothing) when: a backup (`watch.sh`) or a restore check (`rehearse.sh`) holds its lock (the same `flock` files in
@@ -464,3 +468,35 @@ installed and running. The app itself keeps running the old program until it is 
 `{"event":"rolled_back","from":"ac5f019a","to":"9641b2ee"}`, or `failed` ("There is no earlier version to go back to."). It
 swaps `current` and `previous`, so the build it leaves is kept and a later update or rollback can return to it. The desktop
 entry, icons and extension stay as the newer build installed them. `uninstall.sh` removes every build folder and install.json.
+
+### `auto`: automatic updates, off unless turned on
+
+The setting is `auto_update=on|off` in `~/.config/hestia/settings`; only an explicit `on` counts. `on` and `off` write it
+(every other line is kept). Anything else that rewrites that file must keep the line.
+
+`status`, `on` and `off` print one JSON line:
+
+```json
+{"enabled":true,"last_check":"2027-01-02T03:04:05Z","last_result":"deferred","last_updated":null,"reason":"The computer is busy; Hestia will update at a quieter moment."}
+```
+
+- `enabled`: the setting.
+- `last_check`: when `run` last looked for a new version (RFC 3339, UTC), or `null`.
+- `last_result`: `null`, `up_to_date`, `updated`, `deferred` (not now, nothing wrong with trying again) or `failed`.
+- `last_updated`: when it last updated by itself, or `null`.
+- `reason`: one plain sentence for `deferred` and `failed`, otherwise `null`.
+
+`run` (what `hestia-update.timer` calls, daily, only on mains power) does nothing while off: no network use, nothing
+written. While on it may print the `apply` events first; its last line is always the status line. Exit 1 only when an
+update was tried and failed. It updates only when all of these hold:
+
+- `check` says newer, and the commit was not one that failed to build or start, or one you rolled back;
+- the computer is plugged in and quiet (`libexec/hestia/quiet.sh`, the watcher's rule);
+- every check run GitHub lists for that exact commit (public API, no token) is completed with success, and CI's
+  `build-test`, `dependencies`, `privacy` and `shell` are among them;
+- no backup, restore check or update holds its lock, and the folder is on `main` with nothing of its own, untracked
+  files included (`.claude/`, which is never built, is not counted).
+
+It then installs that commit and no other, building at nice 19 and idle I/O with `CARGO_BUILD_JOBS` at most half the cores
+and at most 4. Afterwards: one desktop notification (none with `notifications=off`), and a `hestia_updated` item in the
+feed. State is in `auto-update.json` and `auto-updates.jsonl` in Hestia's data folder.
