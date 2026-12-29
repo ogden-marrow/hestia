@@ -10,6 +10,7 @@ cd "$dir"
 . "$libexec/layers.sh"
 osrel="$(hestia_os_release)"
 unset ID ID_LIKE PRETTY_NAME
+# shellcheck source=/dev/null
 . "$osrel"
 
 echo "capture: ${PRETTY_NAME:-this system}"

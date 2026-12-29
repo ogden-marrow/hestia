@@ -13,6 +13,7 @@ libexec="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="${1:-$(hestia_home_repo)}"   # the one setting the app shows; an argument is for tests
 # nothing to do until Hestia has made the home repository
 [ -f "$repo/tree.toml" ] && [ -e "$repo/.git" ] || exit 0
+# shellcheck source=/dev/null
 . "$(hestia_os_release)"
 rel="applications/linux/${ID:-linux}/${VERSION_ID:-unknown}"
 here="$repo/$rel"

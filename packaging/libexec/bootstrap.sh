@@ -45,6 +45,7 @@ repo="${repo:-$(hestia_home_repo)}"
 [ -f "$repo/tree.toml" ] || { echo "not a Hestia home repository: $repo" >&2; exit 2; }
 osrel="$(hestia_os_release)"
 unset ID ID_LIKE VERSION_ID PRETTY_NAME
+# shellcheck source=/dev/null
 . "$osrel"
 pm="$(hestia_pm)"
 here="$repo/applications/linux/${ID:-linux}/${VERSION_ID:-unknown}"

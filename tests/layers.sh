@@ -2,6 +2,7 @@
 # One setup across computers (#332): the shared layer and the per-system layers under a computer's own capture, and Fedora
 # (dnf). The package tools are stand-ins that only write down what they were asked: PATH holds nothing else that could
 # install or remove anything. Temp HOME only, never the real one.
+# shellcheck disable=SC2088 # a literal "~/" is what capture-paths.txt holds
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 lib="$here/packaging/libexec"
