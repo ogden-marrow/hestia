@@ -17,10 +17,11 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 /// The public Client ID of Hestia's GitHub OAuth App (device flow). It is not a secret. Set at build time with
-/// `HESTIA_GITHUB_CLIENT_ID`; without it sign-in says it is not set up in this build.
+/// `lifestream/github-client-id` (or `HESTIA_GITHUB_CLIENT_ID` at build time); while empty, sign-in says it is not set up.
 pub const CLIENT_ID: &str = match option_env!("HESTIA_GITHUB_CLIENT_ID") {
     Some(id) => id,
-    None => "",
+    // the project's OAuth App id. Public by design (the device flow uses no client secret).
+    None => include_str!("../github-client-id").trim_ascii(),
 };
 const SCOPE: &str = "repo";
 const SERVICE: &str = "app.hestia.Hestia";

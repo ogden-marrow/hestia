@@ -72,6 +72,9 @@ pub struct Settings {
     // where the home repository lives, relative to the home folder ("" = not chosen), and Hestia's public repository
     pub home: String,
     pub hestia_repo: String,
+    // the on-device models: empty means the ones Hestia ships with
+    pub model: String,
+    pub embed_model: String,
 }
 
 impl Default for Settings {
@@ -79,7 +82,7 @@ impl Default for Settings {
         Settings {
             scheme: Scheme::Auto, density: Density::Cozy, text: 1.0, accent: Accent::Blue,
             scan_on: true, scan_time: (2, 30), roots: ["Documents", "Downloads", "Pictures", "Videos"].map(String::from).to_vec(),
-            brief_on: true, brief_time: (7, 30), tray: true, hidden: false, siblings: false, clipboard_on: false, clipboard_max: 100, clipboard_days: 7, dismissed: vec![], welcomed: false, watch_on: true, watch_mins: 15, home: String::new(), hestia_repo: String::new(),
+            brief_on: true, brief_time: (7, 30), tray: true, hidden: false, siblings: false, clipboard_on: false, clipboard_max: 100, clipboard_days: 7, dismissed: vec![], welcomed: false, watch_on: true, watch_mins: 15, home: String::new(), hestia_repo: String::new(), model: String::new(), embed_model: String::new(),
         }
     }
 }
@@ -125,6 +128,8 @@ impl Settings {
                 "welcomed" => s.welcomed = v == "yes",
                 "home" => s.home = v.trim().to_string(),
                 "hestia_repo" => s.hestia_repo = v.trim().to_string(),
+                "model" => s.model = v.to_string(),
+                "embed_model" => s.embed_model = v.to_string(),
                 "watch" => s.watch_on = v != "off",
                 "watch_mins" => s.watch_mins = match v.parse::<u32>() { Ok(5) => 5, Ok(60) => 60, _ => 15 },
                 "dismissed" => s.dismissed = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
@@ -143,7 +148,8 @@ impl Settings {
             self.text, self.accent.name(), onoff(self.scan_on), self.scan_time.0, self.scan_time.1, self.roots.join(","),
             onoff(self.brief_on), self.brief_time.0, self.brief_time.1, onoff(self.tray),
             if self.hidden { "yes" } else { "no" }, if self.siblings { "yes" } else { "no" }, onoff(self.clipboard_on), self.clipboard_max, self.clipboard_days, self.dismissed.join(","), if self.welcomed { "yes" } else { "no" }, onoff(self.watch_on), self.watch_mins, self.home, self.hestia_repo,
-        )
+        ) + &if self.model.is_empty() { String::new() } else { format!("model={}\n", self.model) }
+          + &if self.embed_model.is_empty() { String::new() } else { format!("embed_model={}\n", self.embed_model) }
     }
 
     pub fn load() -> Settings {
@@ -159,7 +165,12 @@ impl Settings {
         }
         if let Some(p) = Self::path() {
             let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-            let _ = std::fs::write(p, self.render());
+            // keep the lines this screen does not own (model_host=, notes), so saving never loses them
+            let mine = self.render();
+            let owned: Vec<&str> = mine.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k)).chain(["model", "embed_model"]).collect();
+            let keep: String = std::fs::read_to_string(&p).unwrap_or_default().lines()
+                .filter(|l| l.split_once('=').is_none_or(|(k, _)| !owned.contains(&k.trim()))).map(|l| format!("{l}\n")).collect();
+            let _ = std::fs::write(p, mine + &keep);
         }
     }
 }
@@ -172,7 +183,7 @@ mod tests {
     fn settings_round_trip_and_tolerate_junk() {
         let s = Settings {
             scheme: Scheme::Dark, density: Density::Airy, text: 1.1, accent: Accent::Orange, scan_on: false, scan_time: (3, 15),
-            roots: vec!["Documents".into(), "Music/Albums".into()], brief_on: false, brief_time: (6, 45), tray: false, hidden: true, siblings: false, clipboard_on: false, clipboard_max: 200, clipboard_days: 30, dismissed: vec!["software/app-bundle".into()], welcomed: true, watch_on: false, watch_mins: 60, home: "Home".into(), hestia_repo: "https://example.org/hestia".into(),
+            roots: vec!["Documents".into(), "Music/Albums".into()], brief_on: false, brief_time: (6, 45), tray: false, hidden: true, siblings: false, clipboard_on: false, clipboard_max: 200, clipboard_days: 30, dismissed: vec!["software/app-bundle".into()], welcomed: true, watch_on: false, watch_mins: 60, home: "Home".into(), hestia_repo: "https://example.org/hestia".into(), model: "a:1,b:2".into(), embed_model: "emb".into(),
         };
         assert_eq!(Settings::parse(&s.render()), s);
         assert_eq!(Settings::parse("nonsense\naccent=???\ntext=abc\nscan_time=99:99\n"), Settings::default());
