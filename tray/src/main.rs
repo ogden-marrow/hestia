@@ -101,9 +101,14 @@ const REFRESH: Duration = Duration::from_secs(60);
 
 fn main() {
     let (needs, folders, total) = counts();
-    // the backup check (and its one notification, if due) runs before the tray host is reached: a missing host must not stop it (#252)
+    // the backup check (and its one notification, if due) runs before the bus is reached: a missing bus must not stop it (#252)
     let mut backup = lifestream::backup::check();
-    let handle = Tray { needs, folders, total, backup: backup.clone() }.spawn().expect("no tray host: is the GNOME appindicator extension on?");
+    // No tray host (the AppIndicator extension is off, or the shell is still starting) is not an error: stay on the bus
+    // and the icon appears when a host does (#354). Only a bus that cannot be used exits non-zero, for systemd to retry.
+    let handle = Tray { needs, folders, total, backup: backup.clone() }.assume_sni_available(true).spawn().unwrap_or_else(|e| {
+        eprintln!("hestia-tray: cannot show the icon: {e}");
+        std::process::exit(1)
+    });
     let mut stats = (needs, folders, total);
     loop {
         std::thread::sleep(REFRESH);

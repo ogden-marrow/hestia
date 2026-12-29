@@ -1454,6 +1454,7 @@ version = "0.1.0"
 dependencies = [
  "ksni",
  "lifestream",
+ "zbus 5.19.0",
 ]
 
 [[package]]
