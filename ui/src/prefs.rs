@@ -260,7 +260,8 @@ pub fn panels(s: &State) -> Vec<El> {
                 .child(setting(&d, "Welcome tour", "The short introduction shown the first time Hestia opens.",
                     crate::questions::button(&d, "tour", "Show it again".into(), false, |s: &mut State| crate::welcome::open(s))))
                 .child(shortcuts(&d))
-                .child(setting(&d, "Models", "Two small local models suggest labels for folders. Nothing leaves this computer.", text("local").font(style(&d, type_::LABEL)).color(t.text_secondary)));
+                .child(col().w_full().gap(d.gap()).py(d.gap() * 1.5).child(text("Models").font(style(&d, type_::BODY)).color(t.text))
+                    .child(crate::models_ui::section(s, &d)).child(crate::models_ui::setting_fields(s, &d)));
         }
     }
     if !s.msg.is_empty() {
