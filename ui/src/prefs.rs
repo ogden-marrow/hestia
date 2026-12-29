@@ -215,7 +215,8 @@ pub fn panels(s: &State) -> Vec<El> {
         }
         5 => {
             body = body.child(setting(&d, "Show hidden files", "Files whose names start with a dot, like .config.",
-                on_off(&d, "hidden", s.settings.hidden, |s, on| s.change_settings(|st| st.hidden = on))));
+                on_off(&d, "hidden", s.settings.hidden, |s, on| s.change_settings(|st| st.hidden = on))))
+                .child(crate::types_ui::section(s, &d));
         }
         6 => {
             body = body.child(crate::domains_ui::tab(s));
