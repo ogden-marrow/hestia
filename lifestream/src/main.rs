@@ -184,6 +184,24 @@ enum Cmd {
         #[arg(long)]
         share: Option<PathBuf>,
     },
+    /// Look over the whole home folder and say, area by area, whether it is backed up, left out, private, large data or not
+    /// covered yet, one JSON object per line, then a summary with installed-software counts. Read-only: names, types and
+    /// sizes, never a file's contents; bounded in time. The result is kept in <share>/hestia/survey.json (only you can read it).
+    /// Contract in lifestream/README.md.
+    Survey {
+        /// the home folder to look at (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// the data folder that holds hestia/ (default $XDG_DATA_HOME or ~/.local/share; with --home, inside it)
+        #[arg(long)]
+        share: Option<PathBuf>,
+        /// at most this many areas are printed (default 500, never more than 5000); the summary counts everything
+        #[arg(long, default_value_t = lifestream::survey::DEFAULT_LIMIT)]
+        limit: usize,
+        /// stop looking after this many seconds; what was not measured is null and the summary says partial
+        #[arg(long, default_value_t = lifestream::survey::DEFAULT_SECONDS)]
+        seconds: u64,
+    },
     /// Rename or create one folder, or move several things at once, journaled so `file --undo` can take it back. One JSON line; exit 1 with a "failed" event if refused.
     Folder {
         #[command(subcommand)]
@@ -430,6 +448,7 @@ fn run() -> Result<()> {
             lifestream::steam::cmd_add(&name, &exe, start_dir.as_deref(), launch_options.as_deref(), steam_dir.as_deref(), &stream_dir(out)?)
         }
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
+        Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
         Cmd::Feed { since, limit, out } => lifestream::feed::cmd_feed(since, limit, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;

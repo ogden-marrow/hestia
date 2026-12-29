@@ -186,6 +186,48 @@ Summary (always last): `covered` = places that exist here and are captured (a li
 
 What is compared: the capture list of this machine (`<home repo>/applications/linux/<ID>/<VERSION_ID>/capture-paths.txt`, the home repository from `home=` in `~/.config/hestia/settings`, else `~/Home`; a new OS version uses the nearest other version's list, like `watch.sh`; no list means nothing is captured) against ONE table in `lifestream/src/coverage.rs`: shell files, git config, settings of installed apps, user fonts, themes and icons, the Steam library list. An app's settings are suggested only when the app is installed (a program of that name on `PATH`, or a `.desktop` entry named for it). Only places that exist, are non-empty and readable are suggested; a link must resolve inside the home folder; a folder over 50 MB, 2000 entries or 4 levels is not suggested. Anything `deny::capture_refused` refuses is never named. Adding stays the existing add-path flow (which checks the deny-list again). Never printed: file contents.
 
+## The whole computer (`lifestream survey`)
+
+```
+lifestream survey [--home DIR] [--share DIR] [--limit N] [--seconds S]
+```
+
+Looks over the **whole** home folder (#331, slice 1) and sorts every area into one class. Read-only: names, types and sizes, never a file's contents. It prints **one JSON object per area, then one summary line**, nothing else on stdout; exit 0, or 1 when the home folder cannot be opened.
+
+- `--home`: the folder to look at (default `$HOME`). With it, `--share` defaults to `<DIR>/.local/share`, so looking elsewhere never replaces your own cached result.
+- `--share`: the data folder (default `$XDG_DATA_HOME` or `~/.local/share`); the left-out lists are read from `<share>/hestia/` and the result is cached there.
+- `--limit`: at most this many areas (default 500, clamped to 1..=5000, and 1 MB of output). The summary always counts everything.
+- `--seconds`: the time budget (default 60, at most 3600).
+
+```
+{"path":".config/htop","class":"uncovered","bytes":1204,"why":"Settings that are not backed up yet, small enough to add","suggest":true}
+{"path":".ssh","class":"private","bytes":null,"why":"Private: it can hold keys, sign-ins or passwords, so Hestia never opens or backs it up","suggest":false}
+{"path":".local/share/Steam","class":"bulk","bytes":712000000000,"why":"Games: large data that is not backed up; only its size is looked at","suggest":false}
+{"event":"summary","partial":false,"totals":{"uncovered":{"areas":1,"bytes":1204,"unmeasured":0},...},"suggested":1,"installed":{"packages":2100,"snaps":14,"flatpaks":3,"apps":120,"cargo_programs":5},"entries":412345}
+```
+
+| field | meaning |
+|---|---|
+| `path` | relative to the home folder; `null` when it cannot be shown safely (the rule of `left-out`: no `..`, control or direction characters, backslash, or over 240 characters; never cleaned) |
+| `class` | `uncovered`, `left_out`, `backed_up`, `private`, `bulk`. Lines are printed in that order, suggestions first, then biggest first. New classes may be added |
+| `bytes` | size of the files in the area, without private places, links and other filesystems; `null` when not measured (private, a link, another drive, out of budget, cannot be opened, a left-out item) |
+| `why` | one plain sentence, fixed words (or the `left-out` sentence for `left_out`) |
+| `suggest` | `true` only for an `uncovered` place where settings live (hidden files and folders; under `.local` only `bin` and the fonts, themes, icons, applications, GNOME Shell and Files folders), at most 50 MB, 2000 entries and 4 levels, not empty, with nothing private, unreadable, mounted or sign-in-like (by name) inside. `~/` + `path` is what the add-path flow takes |
+
+Summary: `partial` is `true` when anything was not looked at or measured because of a budget or cap; `totals` has `areas`, `bytes` (of those measured) and `unmeasured` for each class; `suggested`; `entries` looked at; `installed` counts names only (`packages` = dpkg, `snaps`, `flatpaks`, `apps` = menu entries, `cargo_programs`; `null` = cannot be counted here).
+
+**What an area is.** A top-level entry of the home folder. Folders that only hold other things are opened instead: `.config`, `.local`, `.local/share`, `.local/state`, `.var`, `.var/app`, `snap`, `.cargo`, the home repository, and any folder holding a listed or private path. Classes:
+
+- `private`: the never-capture list (`deny.rs`) and your `sensitive = true` / `[secrets]` rules in `manifest/rules.toml`. Named, never opened; also skipped, unnamed, at any depth inside other areas.
+- `backed_up`: on this machine's capture list, or committed in the home repository (an entry with anything uncommitted is `uncovered`). Not a claim that it has been pushed: see `backup-state`.
+- `left_out`: what `lifestream left-out` reports for the last capture.
+- `bulk`: Steam and other game folders, videos, music, pictures, trash, virtual machines, containers, downloaded tools and models, caches and build output. Measured last; a folder too big for the budget has `bytes: null`.
+- `uncovered`: everything else.
+
+No link is followed and no other filesystem entered. Up to 3 million entries, 1 million per area, 64 levels, 10000 entries per opened folder, 5000 areas.
+
+**The cache**, `<share>/hestia/survey.json` (mode 600, written whole): `{"at":"<RFC3339>","areas":[...all areas, the fields above],"summary":{...the summary without "event"}}`. It lists file names, so it stays on this computer: it is never written inside the home repository and `.local/share/hestia` is on the never-capture list.
+
 ## Left out and why (`lifestream left-out`)
 
 ```

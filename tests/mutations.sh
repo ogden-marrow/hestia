@@ -89,5 +89,8 @@ mutate "the repository size warning notifies below 90%"    lifestream/src/reposi
 mutate "the repository size list shows an unsafe path"     lifestream/src/reposize.rs 'let Some(path) = crate::leftout::shown(path) else { continue };' 'let path = path.to_string();' rs largest_never_lists_unsafe_paths
 mutate "a GitHub size rejection is not told from other failures" packaging/libexec/watch.sh 'die "$1 refused: a file is too big for GitHub (its size limit)" ;; esac' 'true ;; esac' bash tests/watcher-failures.sh
 
+mutate "the whole-computer survey opens private places"   lifestream/src/survey.rs 'if self.private(&frel) {' 'if false && self.private(&frel) {' rs private_places_are_never_entered
+mutate "a survey out of budget reports a guessed size"    lifestream/src/survey.rs 'a.bytes = s.complete.then_some(s.bytes);' 'a.bytes = Some(s.bytes);' rs a_used_up_budget_says_partial
+
 echo; echo "killed $killed, survived $survived"
 [ "$survived" = 0 ]
