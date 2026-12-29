@@ -137,7 +137,7 @@ pub fn section(s: &State, d: &Design) -> El {
         let (line, line_color) = if p.running { (progress_line(&p), acc) }
             else if let Some(e) = &p.error { (e.clone(), d.danger()) }
             else if let Some(gb) = size { (format!("Downloaded · {gb:.1} GB"), t.text_secondary) }
-            else { ("Not downloaded yet".to_string(), d.danger()) };
+            else { ("Not downloaded yet. Press Download to get it.".to_string(), t.text_secondary) };
         let key = format!("model-dl-{i}");
         let name = w.name.clone();
         let button = if size.is_some() && !p.running { el().size(0.0, 0.0) } else {

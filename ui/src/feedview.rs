@@ -115,6 +115,7 @@ pub fn matches(filter: usize, r: &Row) -> bool {
 
 impl State {
     pub(crate) fn reload_feed(&mut self) {
+        if self.fixture { return; } // snapshots and tests keep the synthetic lines they were given
         (self.feed, self.feed_err) = match &self.stream {
             Some(p) => load(p, self.feed_limit),
             None => (vec![], None),
@@ -209,7 +210,7 @@ fn one(s: &State, r: &Row) -> El {
 pub fn section(s: &State) -> El {
     let d = s.design;
     let t = d.theme();
-    let mut c = col().w_full().gap(0.0).child(text("Your Stream".to_string()).font(style(&d, type_::TITLE)).color(t.text).pb(d.gap()));
+    let mut c = col().w_full().gap(0.0).role("list").focus_group().child(text("Your Stream".to_string()).font(style(&d, type_::TITLE)).color(t.text).pb(d.gap()));
     if let Some(e) = &s.feed_err {
         c = c.child(text(e.clone()).font(style(&d, type_::LABEL)).color(d.danger()).wrap_anywhere().shrink().pb(d.gap()));
     }
