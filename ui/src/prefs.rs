@@ -6,7 +6,7 @@ use crate::settings::{root_ok, Accent, Scheme, Settings};
 use rune::tok::{self, type_};
 use rune::{col, row, text, El, ScrollSpec, Tx};
 
-const TABS: [&str; 9] = ["Appearance", "General", "Launcher", "Scanning", "Questions", "Files", "Domains", "Account", "About"];
+pub(crate) const TABS: [&str; 10] = ["Appearance", "General", "Launcher", "Scanning", "Questions", "Files", "Domains", "Account", "Models", "About"];
 
 pub(crate) fn segmented<F: Fn(&mut State, usize) + Clone + 'static>(d: &Design, key: &str, labels: &[&str], on: usize, f: F) -> El {
     let t = d.theme();
@@ -147,7 +147,7 @@ pub fn panels(s: &State) -> Vec<El> {
                 .fill(if on { t.control_off } else { rune::Color::TRANSPARENT })
                 .on_press(move |s: &mut State| { s.stab = i; if i == 6 && s.dom_edit.id.is_empty() { s.select_domain(0) }
                     if i == 7 { crate::account::refresh_status(s) }
-                    if i == 8 { if s.update.lock().map(|u| u.check.is_none() && !u.checking).unwrap_or(false) { s.update_check() } s.auto_refresh() } })
+                    if i == 9 { if s.update.lock().map(|u| u.check.is_none() && !u.checking).unwrap_or(false) { s.update_check() } s.auto_refresh() } })
                 .child(text(name.to_string()).font(style(&d, type_::LABEL)).color(t.text)),
         );
     }
@@ -252,6 +252,9 @@ pub fn panels(s: &State) -> Vec<El> {
                     if user.is_some() { crate::questions::button(&d, "acct-switch", "Switch…".into(), false, |s: &mut State| crate::account::open_from_settings(s, true)) } else { text("").font(style(&d, type_::LABEL)) }))
                 .child(setting(&d, "No Hestia account", crate::account::SHORT, text("").font(style(&d, type_::LABEL))));
         }
+        8 => {
+            body = body.child(crate::models_ui::section(s, &d)).child(crate::models_ui::setting_fields(s, &d));
+        }
         _ => {
             body = body
                 .child(setting(&d, "Hestia", "The hearth of your computer: files, history and time.", text(format!("{} · build {}", env!("CARGO_PKG_VERSION"), env!("HESTIA_BUILD"))).font(style(&d, type_::LABEL)).color(t.text_secondary)))
@@ -260,9 +263,7 @@ pub fn panels(s: &State) -> Vec<El> {
                 .child(setting(&d, "Settings file", "~/.config/hestia/settings. Schedules are applied as small overrides in ~/.config/systemd/user, so removing them restores the defaults.", text("").font(style(&d, type_::LABEL))))
                 .child(setting(&d, "Welcome tour", "The short introduction shown the first time Hestia opens.",
                     crate::questions::button(&d, "tour", "Show it again".into(), false, |s: &mut State| crate::welcome::open(s))))
-                .child(shortcuts(&d))
-                .child(col().w_full().gap(d.gap()).py(d.gap() * 1.5).child(text("Models").font(style(&d, type_::BODY)).color(t.text))
-                    .child(crate::models_ui::section(s, &d)).child(crate::models_ui::setting_fields(s, &d)));
+                .child(shortcuts(&d));
         }
     }
     if !s.msg.is_empty() {

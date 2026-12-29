@@ -651,7 +651,7 @@ fn system_panel(s: &State) -> El {
     let pipe = card("Progress")
         .child(kv(&d, "Newest file in your stream", &updated))
         .child(kv(&d, "Folders waiting for an answer", &if waiting == 0 { "None".to_string() } else { waiting.to_string() }))
-        .child(kv(&d, "Folders with a model suggestion", &if st.folders == 0 { "None yet".to_string() } else { format!("{} of {}", st.suggested, st.folders) }));
+        .child(kv(&d, "Folders Hestia has suggestions for", &if st.folders == 0 { "None yet".to_string() } else { format!("{} of {}", st.suggested, st.folders) }));
 
     let inner = col().w_full().gap(d.pad()).child(scan_now).child(timers).child(models).child(if st.gpu.is_some() { row().w_full().gap(d.pad()).child(pipe.grow(1.0)).child(hw.grow(1.0)) } else { row().w_full().child(pipe.grow(1.0)) });
     col().grow(1.0).shrink().min_w(0.0).padding(d.pad()).gap(d.pad()).panel(&d)
@@ -910,7 +910,7 @@ fn main() {
             ("settings-files", |s| { s.stab = 5; if std::env::var("HESTIA_FIXTURE").is_ok() { s.ts_ext = TextEdit::new(".flac"); s.ts_name = TextEdit::new("FLAC audio"); s.ts_what = TextEdit::new("Lossless music files"); s.tform.lock().unwrap().result = types_ui::parse(r#"{"event":"suggestion","sends":{"ext":".flac","name":"FLAC audio","what":"Lossless music files","kind":"none"},"url":"https://github.com/ogden-marrow/hestia/issues/new","listed":null}"#); } scene(s, Pane::Settings) }),
             ("settings-general", |s| { s.stab = 1; scene(s, Pane::Settings) }),
             ("settings-account", |s| { s.stab = 7; s.account_user = std::env::var("HESTIA_ACCOUNT_USER").ok(); scene(s, Pane::Settings) }),
-            ("settings-about", |s| { s.stab = 8; if std::env::var("HESTIA_FIXTURE").is_ok() { let now = chrono::Utc::now(); let mut u = s.update.lock().unwrap(); u.auto = Some(update::Auto { enabled: true, last_check: Some(now - chrono::Duration::hours(5)), last_result: Some("deferred".into()), last_updated: Some(now - chrono::Duration::days(2)), reason: Some("Waiting until your computer is plugged in.".into()) }); u.relogin = true; } scene(s, Pane::Settings) }),
+            ("settings-about", |s| { s.stab = 9; if std::env::var("HESTIA_FIXTURE").is_ok() { let now = chrono::Utc::now(); let mut u = s.update.lock().unwrap(); u.auto = Some(update::Auto { enabled: true, last_check: Some(now - chrono::Duration::hours(5)), last_result: Some("deferred".into()), last_updated: Some(now - chrono::Duration::days(2)), reason: Some("Waiting until your computer is plugged in.".into()) }); u.relogin = true; } scene(s, Pane::Settings) }),
             ("settings-domains", |s| { s.stab = 6; s.select_domain(0); scene(s, Pane::Settings) }),
             ("time-compare", |s| { s.dsel = 40; s.compare = true; scene(s, Pane::Time) }),
         ],
@@ -1052,6 +1052,31 @@ mod tests {
         rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
         rt.frame(0.1);
         assert_eq!(rt.state.skipped.len(), 1, "Return pressed it");
+    }
+
+    #[test]
+    fn arrow_keys_move_between_rows_of_a_list() {
+        use rune::{KeyEvent, Mods};
+        let mut s = State::with(vec![], None);
+        s.fixture = true;
+        s.pane = Pane::Machine;
+        s.mach = fixture::machine();
+        let mut rt = Runtime::new(s, view, (1280.0, 760.0), Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let (x, y) = rt.find("mcat-0").expect("the first place");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_eq!(focused(&rt).as_deref(), Some("mcat-0"), "pressing a row focuses it");
+        rt.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+        rt.frame(0.1);
+        assert_eq!(focused(&rt).as_deref(), Some("mcat-1"), "Down moves to the next place");
+    }
+
+    #[test]
+    fn settings_has_a_models_tab_apart_from_about() {
+        assert!(prefs::TABS.contains(&"Models") && prefs::TABS.last() == Some(&"About"));
     }
 
     #[test]

@@ -58,8 +58,7 @@ fn add_game(s: &State) -> El {
     let d = s.design;
     let t = d.theme();
     if !s.add_open {
-        return row().gap(d.gap()).child(super::questions::quiet(&d, "add-game", "Add a game…", |s: &mut State| s.add_open = true))
-            .child(super::questions::quiet(&d, "un-pick", if s.un_pick { "Pick the app to uninstall…" } else { "Uninstall an app…" }, |s: &mut State| s.un_pick = !s.un_pick));
+        return row().child(super::questions::quiet(&d, "add-game", "Add a game…", |s: &mut State| s.add_open = true));
     }
     col().w_full().padding(d.pad()).gap(d.gap()).tile(&d)
         .child(text("Add a game to Steam".to_string()).font(style(&d, type_::TITLE)).color(t.text))
@@ -81,7 +80,8 @@ pub fn panel(s: &State) -> El {
 
     let controls = row().w_full().gap(d.pad()).center_y().flex_wrap()
         .child(super::prefs::segmented(&d, "app-show", &SHOW, s.app_show, |s, i| s.app_show = i))
-        .child(super::prefs::segmented(&d, "app-sort", &SORT, s.app_sort, |s, i| s.app_sort = i));
+        .child(super::prefs::segmented(&d, "app-sort", &SORT, s.app_sort, |s, i| s.app_sort = i))
+        .child(super::questions::button(&d, "un-pick", if s.un_pick { "Press the app to uninstall (Esc to stop)".to_string() } else { "Uninstall an app".to_string() }, s.un_pick, |s: &mut State| s.un_pick = !s.un_pick));
 
     // Games are a shelf of covers; everything else is a list
     if s.app_show == 1 && !idx.is_empty() {

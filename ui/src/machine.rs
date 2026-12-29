@@ -242,8 +242,7 @@ pub fn differs_line(drifting: &[(&str, usize)]) -> String {
     if total == 0 {
         return "Everything on this computer is saved. Nothing differs from your last backup.".to_string();
     }
-    let by: Vec<String> = drifting.iter().map(|(n, c)| format!("{n}: {c}")).collect();
-    format!("{} changed since your last backup ({}). Nothing is wrong: Back up now saves them, and Saves shows what changed.", crate::today::count(total, "thing has", "things have"), by.join(", "))
+    format!("{} changed since your last backup. Back up now saves {}.", crate::today::count(total, "thing has", "things have"), if total == 1 { "it" } else { "them" })
 }
 
 pub fn panels(s: &State) -> Vec<El> {
@@ -252,12 +251,12 @@ pub fn panels(s: &State) -> Vec<El> {
     let acc = d.accent_color();
     let scroll = || ScrollSpec { stick_bottom: false };
 
-    let mut cats = col().w_full().gap(2.0);
+    let mut cats = col().w_full().gap(2.0).role("list").focus_group();
     for (i, c) in s.mach.iter().enumerate() {
         let on = i == s.mcat;
         let drift = c.drift();
         cats = cats.child(
-            row().key(format!("mcat-{i}")).h(d.row_h()).px(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
+            row().key(format!("mcat-{i}")).label(c.name.to_string()).focusable(true).h(d.row_h()).px(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
                 .fill(if on { d.select() } else { rune::Color::TRANSPARENT })
                 .on_press(move |s: &mut State| { s.mcat = i; s.mit = 0 })
                 .child(text(c.name.to_string()).font(style(&d, type_::LABEL)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
@@ -268,7 +267,7 @@ pub fn panels(s: &State) -> Vec<El> {
     let out_idx = s.mach.len();
     let on_out = s.mcat == out_idx;
     cats = cats.child(
-        row().key("mcat-left-out").h(d.row_h()).px(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
+        row().key("mcat-left-out").label("Left out").focusable(true).h(d.row_h()).px(d.item_px()).gap(d.gap()).center_y().radius(d.r(tok::radius::SM))
             .fill(if on_out { d.select() } else { rune::Color::TRANSPARENT })
             .on_press(move |s: &mut State| { s.mcat = out_idx; s.mit = 0 })
             .child(text("Left out".to_string()).font(style(&d, type_::LABEL)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
@@ -279,12 +278,12 @@ pub fn panels(s: &State) -> Vec<El> {
         .child(cats);
 
     let cat = s.mach.get(s.mcat);
-    let mut list = col().w_full().gap(1.0);
+    let mut list = col().w_full().gap(1.0).role("list").focus_group();
     if let Some(c) = cat {
         for (i, it) in c.items.iter().enumerate() {
             let on = i == s.mit;
             list = list.child(
-                row().key(format!("mitem-{i}")).h(d.row_h()).px(d.item_px()).gap(d.pad()).center_y().radius(d.r(tok::radius::SM))
+                row().key(format!("mitem-{i}")).label(it.name.clone()).focusable(true).h(d.row_h()).px(d.item_px()).gap(d.pad()).center_y().radius(d.r(tok::radius::SM))
                     .fill(if on { d.select() } else { rune::Color::TRANSPARENT })
                     .on_press(move |s: &mut State| { s.mit = i; s.msg.clear() })
                     .child(text(it.name.clone()).font(style(&d, type_::BODY)).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
@@ -304,7 +303,7 @@ pub fn panels(s: &State) -> Vec<El> {
         differs_line(&drifting)
     };
     let mut middle = col().grow(1.0).shrink().min_w(d.size(270.0)).padding(d.gap()).gap(d.gap()).panel(&d)
-        .child(text(cat.map(|c| c.name).unwrap_or("Left out")).font(style(&d, type_::TITLE)).color(t.text).px(d.item_px()).wrap_anywhere().shrink());
+;
     if !on_out {
         // the one place to back up: primary only when something has changed
         middle = middle.child(row().w_full().gap(d.gap()).center_y().px(d.item_px())
@@ -407,7 +406,7 @@ mod differs_tests {
     fn differs_says_what_it_means() {
         assert!(differs_line(&[]).contains("Nothing differs"));
         let l = differs_line(&[("Settings files", 2), ("Desktop settings", 1)]);
-        assert!(l.starts_with("3 things have changed since your last backup (Settings files: 2, Desktop settings: 1)"), "{l}");
+        assert!(l.starts_with("3 things have changed since your last backup. Back up now saves them"), "{l}");
         assert!(differs_line(&[("Settings files", 1)]).starts_with("1 thing has changed"));
     }
 }
