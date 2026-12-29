@@ -48,7 +48,7 @@ fn cover(s: &State, it: &Item, i: usize) -> El {
         None => col().size(w, h).center().radius(d.r(tok::radius::MD)).fill(tint(&it.name))
             .child(text(it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()).font(style(&d, type_::TITLE)).color(d.on_accent())),
     };
-    col().key(format!("cover-{}", it.id)).w(w).gap(d.gap() * 0.5).on_press(move |s: &mut State| s.open_item(i))
+    col().key(format!("cover-{}", it.id)).w(w).gap(d.gap() * 0.5).on_press(move |s: &mut State| if s.un_pick { let id = s.library[i].id.clone(); s.un_plan(id, false) } else { s.open_item(i) })
         .child(art)
         .child(text(it.name.clone()).font(style(&d, type_::LABEL)).color(t.text).truncate())
 }
@@ -58,7 +58,8 @@ fn add_game(s: &State) -> El {
     let d = s.design;
     let t = d.theme();
     if !s.add_open {
-        return row().child(super::questions::quiet(&d, "add-game", "Add a game…", |s: &mut State| s.add_open = true));
+        return row().gap(d.gap()).child(super::questions::quiet(&d, "add-game", "Add a game…", |s: &mut State| s.add_open = true))
+            .child(super::questions::quiet(&d, "un-pick", if s.un_pick { "Pick the app to uninstall…" } else { "Uninstall an app…" }, |s: &mut State| s.un_pick = !s.un_pick));
     }
     col().w_full().padding(d.pad()).gap(d.gap()).tile(&d)
         .child(text("Add a game to Steam".to_string()).font(style(&d, type_::TITLE)).color(t.text))
@@ -93,6 +94,7 @@ pub fn panel(s: &State) -> El {
             .child(super::field(&d, "app-search", &s.app_q, "Find an app or game", |s: &mut State| &mut s.app_q))
             .child(controls)
             .child(add_game(s))
+            .children(crate::uninstall::panel(s, &d))
             .child(col().w_full().scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0).child(shelf));
     }
     // cards that wrap: one column when narrow, as many as fit when wide
@@ -108,7 +110,7 @@ pub fn panel(s: &State) -> El {
         let sub = match (it.about.as_str(), it.source) { ("", crate::apps::Source::Native) => it.group.to_string(), ("", src) => src.label().to_string(), (a, crate::apps::Source::Native) => a.to_string(), (a, src) if a == "Steam game" && src == crate::apps::Source::Steam => "Steam".to_string(), (a, src) => format!("{a} · {}", src.label()) };
         list = list.child(
             row().key(format!("app-{}", it.id)).w(d.size(280.0)).min_h(d.size(64.0)).px(d.item_px()).py(d.gap()).gap(d.pad()).center_y().radius(d.r(tok::radius::MD)).fill(t.control_track)
-                .on_press(move |s: &mut State| s.open_item(i))
+                .on_press(move |s: &mut State| if s.un_pick { let id = s.library[i].id.clone(); s.un_plan(id, false) } else { s.open_item(i) })
                 .child(icon(s, it, 40.0))
                 .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)
                     .child(text(it.name.clone()).font(style(&d, type_::BODY)).color(t.text).truncate())
@@ -125,5 +127,6 @@ pub fn panel(s: &State) -> El {
         .child(super::field(&d, "app-search", &s.app_q, "Find an app or game", |s: &mut State| &mut s.app_q))
         .child(controls)
         .child(add_game(s))
+        .children(crate::uninstall::panel(s, &d))
         .child(col().w_full().scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).grow(1.0).child(list))
 }
