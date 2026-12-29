@@ -368,7 +368,8 @@ pub(crate) fn apply_to(out: &mut impl Write, target: Option<&str>) -> std::resul
         return Err(refused(out, "The folder Hestia was installed from is not on the main branch, so it was not updated."));
     }
     let untracked = if target.is_some() { "--untracked-files=normal" } else { "--untracked-files=no" };
-    match git(&src, &["status", "--porcelain", untracked]) {
+    // `.claude/` is where coding assistants keep their own working copies inside a checkout; nothing in it is built
+    match git(&src, &["status", "--porcelain", untracked, "--", ".", ":(exclude).claude"]) {
         Ok(s) if s.is_empty() => {}
         _ => return Err(refused(out, "The folder Hestia was installed from has changes of its own, so it was not updated. Nothing was changed.")),
     }

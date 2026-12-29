@@ -133,6 +133,9 @@ HESTIA_UPDATE_CHECKS_API="http://example.invalid" waits "could not be asked" "a 
 # 5. anything of the person's own in the folder, untracked too, waits
 echo mine > "$src/mine.txt"; waits "changes of its own" "an untracked file"; rm "$src/mine.txt"
 
+# a coding assistant's folder inside the checkout is not part of the build and holds nothing up
+mkdir -p "$src/.claude/worktrees"; echo x > "$src/.claude/worktrees/notes"
+
 # 6. green: updates. main moves while GitHub is being asked: exactly the checked commit is installed
 printf 'cd "%s" && echo C >> notes && git add -A && git commit -qm C && git push -q "%s" main\n' "$dev" "$T/origin.git" > "$T/hook"
 : > "$T/calls.log"; : > "$HESTIA_TEST_LOG"

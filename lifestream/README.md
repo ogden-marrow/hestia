@@ -423,7 +423,7 @@ update was tried and failed. It updates only when all of these hold:
 - every check run GitHub lists for that exact commit (public API, no token) is completed with success, and CI's
   `build-test`, `dependencies`, `privacy` and `shell` are among them;
 - no backup, restore check or update holds its lock, and the folder is on `main` with nothing of its own, untracked
-  files included.
+  files included (`.claude/`, which is never built, is not counted).
 
 It then installs that commit and no other, building at nice 19 and idle I/O with `CARGO_BUILD_JOBS` at most half the cores
 and at most 4. Afterwards: one desktop notification (none with `notifications=off`), and a `hestia_updated` item in the
