@@ -19,7 +19,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # no home repository yet: do nothing, quietly
 run || fail "should exit quietly without a home repository"
 
-cd "$T/repo"; git init -q -b main .; touch tree.toml; git add -A; git commit -qm init
+# as `home create` leaves it: this computer's folder already holds a note
+# shellcheck source=/dev/null
+note="applications/linux/$(. /etc/os-release; echo "${ID:-linux}/${VERSION_ID:-unknown}")/README.md"
+cd "$T/repo"; git init -q -b main .; touch tree.toml; mkdir -p "$(dirname "$note")"; echo "how this computer is set up" > "$note"; git add -A; git commit -qm init
 echo 'export PATH=$PATH' > "$T/home/.bashrc"
 
 run

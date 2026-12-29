@@ -4,6 +4,10 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+### Fixed
+- **The overnight scan works on a computer without all the usual folders** (#6): the schedule scans Documents, Downloads, Pictures and Videos, and if any one of them did not exist the whole scan failed, every night and from "Scan now". A folder that is not there is now skipped and said so; what was already known from it is kept. Found by the new end-to-end test, which installs from the release tarball into a clean container with a real systemd, creates the home repository, scans, and checks that the watcher commits and pushes.
+- **The first capture of a computer is one commit again** (#6): in a home repository that Hestia created itself, the watcher did not recognise the first capture (the computer's folder already holds a note) and made a commit per kind of change instead.
+
 ### Added
 - **One setup across computers, and Fedora** (#332, slices 1 and 2): `applications/shared/` in your home repository applies to every computer and `applications/linux/<system>/` to every version of one system; what each computer captures goes on top, and the most specific wins, per file and per package. Your repository keeps working as it is: nothing is moved, and there is nothing to migrate. On Fedora the watcher now captures the packages you asked dnf for (`dnf-user.txt`) with flatpak and snap, and `bootstrap.sh` shows what it would install, installing only with `--apply`. The restore plan now names the packages (apt too). Windows is not supported yet.
 
