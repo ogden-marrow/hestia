@@ -38,7 +38,7 @@ env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$T/home" XDG_RUNTIME_DIR="$T/run" X
         kill "$shell" 2>/dev/null; sleep 1; kill -9 "$shell" 2>/dev/null; true' >/dev/null 2>&1 || true
 
 grep -ao 'HT .*' "$T/shell.log" | sed 's/^HT //' || true
-if [ "$(cat "$T/done" 2>/dev/null)" != done ]; then
+if [ "$(cat "$T/done" 2>/dev/null)" != "done" ]; then
     echo "launcher test did not finish:"; tail -20 "$T/shell.log"; exit 1
 fi
 if grep -aq 'HT check FAIL' "$T/shell.log"; then echo "launcher test: FAILED"; exit 1; fi
