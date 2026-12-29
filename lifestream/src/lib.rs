@@ -27,6 +27,7 @@ pub mod rules;
 pub mod secrets;
 pub mod semantic;
 pub mod steam;
+pub mod survey;
 pub mod system;
 pub mod tree;
 pub mod update;

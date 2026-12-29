@@ -33,6 +33,8 @@ update-desktop-database "$share/applications" 2>/dev/null
 rm -rf "$share/gnome-shell/extensions/hestia-clipboard@hestia.app"
 # the clipboard history is private: it goes with the program whether or not you purge your settings
 rm -f "$share/hestia/clipboard.jsonl"
+# the survey's cache is a list of your file names: it goes too (the next `lifestream survey` writes a new one)
+rm -f "$share/hestia/survey.json"
 rm -f "$HOME/.config/environment.d/hestia.conf"
 if command -v gsettings >/dev/null; then
   # drop the extension from the enabled list so GNOME does not look for it
