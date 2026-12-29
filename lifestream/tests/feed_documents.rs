@@ -348,9 +348,10 @@ fn a_bulk_arrival_is_one_item_with_a_count() {
     assert_eq!(app["document"], json!({"path": "Downloads/app-1.0", "name": "app-1.0", "kind": "document/pdf", "size": 30000, "filed": null, "exists": true}));
     let photos = groups.iter().find(|i| i["document"]["path"] == "Pictures").unwrap();
     assert_eq!((photos["count"].as_u64(), photos["at"].as_str(), photos["document"]["kind"].as_str()), (Some(40), Some("2026-03-02T10:39:00Z"), Some("image")));
-    // a group counts as one towards the limit, and the cursor steps over it
-    let (_, page, _) = run(&s, &["--filter", "documents", "--limit", "1", "--before", &format!("{}", THIRD)]);
-    assert_eq!(page.len(), 1);
+    // a group counts as one towards the limit, and the cursor steps over the whole of it
+    let at = items.iter().position(|i| i["count"] == 40).unwrap();
+    let (_, next, _) = run(&s, &["--filter", "documents", "--limit", "1", "--before", items[at]["cursor"].as_str().unwrap()]);
+    assert_eq!(next, items[at + 1..at + 2]);
 }
 
 #[test]
