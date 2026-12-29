@@ -491,7 +491,8 @@ Only names, sizes and whether a file is there are looked at (`lstat`); no file i
 
 An append-only log, one JSON object per line, with two writers: `lifestream suggest` (the nightly look at the question
 queue) writes `asked` for every folder new to the queue or whose files changed (a changed label set alone asks nothing
-new), all lines of one run sharing one `at`; and the one place an answer is recorded, `teach` (and `teach_and_file`,
+new), all lines of one run sharing one `at`, and only once: a run that a busy graphics card defers does not ask again (the
+folders asked about are remembered in `asked.json` beside the stream folder); and the one place an answer is recorded, `teach` (and `teach_and_file`,
 which also files what the answer covers in one journaled batch), writes `answered`, one line per folder the answered
 files were asked about.
 

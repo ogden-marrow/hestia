@@ -2,13 +2,13 @@
 //! Nothing here touches the real home, and nothing connects to a system Ollama: every "model server" is a stub on a loopback
 //! port the OS chose, and `nvidia-smi` is a stub script on a scratch PATH.
 
+mod common;
+
+use common::{fake_nvidia, stub};
 use serde_json::Value;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
 
 struct Scratch {
     home: PathBuf,
@@ -36,61 +36,11 @@ fn scratch(tag: &str) -> Scratch {
 
 impl Scratch {
     fn settings(&self, text: &str) { fs::write(self.home.join(".config/hestia/settings"), text).unwrap(); }
-    /// a stand-in `nvidia-smi` that answers "free MB, utilisation %"
-    fn nvidia(&self, line: &str) {
-        let p = self.bin.join("nvidia-smi");
-        fs::write(&p, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    fn nvidia(&self, line: &str) { fake_nvidia(&self.bin, line); }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_lifestream")).args(args).env("HOME", &self.home).env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display())).output().unwrap()
     }
-}
-
-/// A loopback stand-in for a model server; remembers every path it was asked for.
-fn stub() -> (String, Arc<Mutex<Vec<String>>>) {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let host = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let s2 = seen.clone();
-    std::thread::spawn(move || {
-        for conn in l.incoming() {
-            let Ok(mut c) = conn else { continue };
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 4096];
-            let (head_end, len) = loop {
-                let n = c.read(&mut tmp).unwrap_or(0);
-                if n == 0 { break (buf.len(), 0); }
-                buf.extend_from_slice(&tmp[..n]);
-                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                    let len = head.lines().find_map(|l| l.strip_prefix("content-length: ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0usize);
-                    break (i + 4, len);
-                }
-            };
-            while buf.len() < head_end + len {
-                let n = c.read(&mut tmp).unwrap_or(0);
-                if n == 0 { break; }
-                buf.extend_from_slice(&tmp[..n]);
-            }
-            let text = String::from_utf8_lossy(&buf).to_string();
-            let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
-            s2.lock().unwrap().push(path.clone());
-            let body: String = match path.as_str() {
-                "/api/ps" => r#"{"models":[]}"#.into(),
-                "/api/embed" => {
-                    let n = serde_json::from_slice::<Value>(&buf[head_end..]).ok().and_then(|v| v["input"].as_array().map(|a| a.len())).unwrap_or(1);
-                    serde_json::json!({"embeddings": vec![vec![0.5, 0.5]; n]}).to_string()
-                }
-                "/api/pull" => "{\"status\":\"pulling manifest\"}\n{\"status\":\"downloading\",\"completed\":5,\"total\":10}\n{\"status\":\"success\"}\n".into(),
-                _ => "{}".into(),
-            };
-            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
-        }
-    });
-    (host, seen)
 }
 
 fn json_of(o: &Output) -> Value { serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&o.stdout))) }
