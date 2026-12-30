@@ -308,6 +308,22 @@ Summary (always last): `covered` = places that exist here and are captured (a li
 
 What is compared: the capture list of this machine (`<home repo>/applications/linux/<ID>/<VERSION_ID>/capture-paths.txt`, the home repository from `home=` in `~/.config/hestia/settings`, else `~/Home`; a new OS version uses the nearest other version's list, like `watch.sh`; no list means nothing is captured) against ONE table in `lifestream/src/coverage.rs`: shell files, git config, settings of installed apps, user fonts, themes and icons, the Steam library list. An app's settings are suggested only when the app is installed (a program of that name on `PATH`, or a `.desktop` entry named for it). Only places that exist, are non-empty and readable are suggested; a link must resolve inside the home folder; a folder over 50 MB, 2000 entries or 4 levels is not suggested. Anything `deny::capture_refused` refuses is never named. Adding stays the existing add-path flow (which checks the deny-list again). Never printed: file contents.
 
+## Your files (`lifestream files plan`)
+
+The first slice of backing up what is yours (#362). It walks the home folder, sends nothing and changes nothing, and prints one
+JSON line per item, `{"path","kind","bytes","why"}`, then `{"event":"summary","groups":[{"kind","count","bytes"}]}`.
+
+| `kind` | What it is |
+|---|---|
+| `project` | a repository with work its remote does not have (or no remote), or a project folder without git |
+| `personal` | everything else of yours |
+| `download` | can be fetched again; `why` says how (stores, installers, images, models, unpacked releases, clones of others' code with `--me <user>`) |
+| `saved` | a repository already fully on its remote |
+
+Build output (`target`, `node_modules`, `.venv`, `__pycache__`, `.cache`) is not counted. Private places are never opened, and
+hidden folders in the home folder are not looked at yet (so game saves kept there are **not** covered). When unsure, a thing
+counts as yours. Nothing is uploaded yet.
+
 ## The whole computer (`lifestream survey`)
 
 ```
