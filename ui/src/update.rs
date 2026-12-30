@@ -175,10 +175,20 @@ impl State {
     }
 }
 
+/// The program path is resolved to the running build's own folder, so starting it again would start the OLD build:
+/// for `<prefix>/lib/hestia/builds/<build>/bin/<name>` start `<prefix>/bin/<name>`, the link to the current one.
+fn current_program(exe: &std::path::Path) -> std::path::PathBuf {
+    let installed = exe.ancestors().nth(3).is_some_and(|d| d.ends_with("lib/hestia/builds"));
+    match (installed, exe.ancestors().nth(6), exe.file_name()) {
+        (true, Some(prefix), Some(name)) => prefix.join("bin").join(name),
+        _ => exe.to_path_buf(),
+    }
+}
+
 /// Start the new build and close this one.
 fn restart() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).spawn();
+        let _ = Command::new(current_program(&exe)).spawn();
     }
     std::process::exit(0);
 }
@@ -277,5 +287,16 @@ mod tests {
         assert!(matches!(parse_step(r#"{"event":"failed","message":"A backup is running; try again in a minute."}"#), Some(Step::Failed { .. })));
         assert_eq!(parse_step("not json"), None);
         assert_eq!(step_words("test"), "Checking the new build");
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use std::path::Path;
+
+    #[test]
+    fn restart_starts_the_current_build_not_the_one_running() {
+        assert_eq!(super::current_program(Path::new("/p/lib/hestia/builds/old/bin/hestia")), Path::new("/p/bin/hestia"));
+        assert_eq!(super::current_program(Path::new("/p/target/debug/hestia")), Path::new("/p/target/debug/hestia"));
     }
 }

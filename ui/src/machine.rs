@@ -184,6 +184,13 @@ fn say(c: Cond) -> &'static str {
     }
 }
 
+/// The watcher's script beside this program. The program path is the resolved one, so an installed copy is in
+/// `<prefix>/lib/hestia/builds/<build>/bin` with its scripts in `<build>/libexec`; a flat prefix keeps them in `libexec/hestia`.
+fn watch_script(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let root = exe.parent()?.parent()?;
+    ["libexec/watch.sh", "libexec/hestia/watch.sh"].iter().map(|p| root.join(p)).find(|p| p.is_file())
+}
+
 impl State {
     pub(crate) fn reload_machine(&mut self) {
         self.mach = if self.fixture { crate::fixture::machine() } else { scan(&dir(&self.repo_dir), &super::files::home()) };
@@ -192,8 +199,7 @@ impl State {
     }
     /// "Capture now" is the same thing the watcher does, started by hand: capture, then commit each kind of change.
     fn capture_now(&mut self) {
-        let script = std::env::current_exe().ok().and_then(|e| e.parent().and_then(|p| p.parent()).map(|p| p.join("libexec/hestia/watch.sh")));
-        let Some(script) = script.filter(|p| p.exists()) else {
+        let Some(script) = std::env::current_exe().ok().and_then(|e| watch_script(&e)) else {
             self.msg = "the capture script is not installed: run Hestia's install.sh again".into();
             return;
         };
@@ -449,3 +455,18 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod script_tests {
+    #[test]
+    fn the_watcher_script_is_found_in_an_installed_build_and_in_a_flat_prefix() {
+        let t = std::env::temp_dir().join(format!("hestia-watch-script-{}", std::process::id()));
+        for (bin, script) in [("lib/hestia/builds/b1/bin/hestia", "lib/hestia/builds/b1/libexec/watch.sh"), ("flat/bin/hestia", "flat/libexec/hestia/watch.sh")] {
+            assert_eq!(super::watch_script(&t.join(bin)), None);
+            std::fs::create_dir_all(t.join(script).parent().unwrap()).unwrap();
+            std::fs::write(t.join(script), "").unwrap();
+            assert_eq!(super::watch_script(&t.join(bin)), Some(t.join(script)));
+        }
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+}
