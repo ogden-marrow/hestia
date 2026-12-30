@@ -39,7 +39,7 @@ pub struct Item {
 }
 
 /// Made again by building or running: neither uploaded nor listed.
-const REBUILT: &[&str] = &["target", "node_modules", ".venv", "venv", "__pycache__", ".cache"];
+pub(crate) const REBUILT: &[&str] = &["target", "node_modules", ".venv", "venv", "__pycache__", ".cache"];
 /// Whole folders that a store or package manager brings back.
 const STORES: &[(&str, &str)] = &[("SteamLibrary", "Steam games: sign in to Steam and install them again"), ("snap", "Snap apps and their data: install the apps again")];
 const DOWNLOADED: &[(&str, &str)] = &[
@@ -54,7 +54,7 @@ fn ext(name: &str) -> &str {
     if name.to_ascii_lowercase().ends_with(".img.xz") { "img.xz" } else { name.rsplit_once('.').map(|(_, e)| e).unwrap_or("") }
 }
 
-fn downloaded(name: &str) -> Option<&'static str> {
+pub(crate) fn downloaded(name: &str) -> Option<&'static str> {
     let e = ext(name).to_ascii_lowercase();
     DOWNLOADED.iter().find(|(x, _)| *x == e).map(|(_, what)| *what)
 }
