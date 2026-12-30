@@ -16,6 +16,7 @@ pub mod coverage;
 pub mod deny;
 pub mod domains;
 pub mod feed;
+pub mod files;
 pub mod filetypes;
 pub mod ghrepo;
 pub mod home;

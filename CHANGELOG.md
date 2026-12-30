@@ -4,6 +4,9 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+### Added
+- **`lifestream files plan`** (#362, first step): a read-only look at what would be lost with this drive (unsaved projects, your own files) and what only needs restore instructions. It sends nothing yet.
+
 ### Fixed
 - Launcher: Enter opens the selected result again on GNOME 51 (it never reached the bar). `tests/launcher.sh` now presses real keys in a headless Shell.
 - Launcher: the dark square corners around the bar are gone (its shadow was being cut off).

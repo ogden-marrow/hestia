@@ -207,6 +207,11 @@ enum Cmd {
         #[arg(long)]
         share: Option<PathBuf>,
     },
+    /// Your own files and unsaved work: what would be lost with this drive, and what only needs restore instructions.
+    Files {
+        #[command(subcommand)]
+        cmd: FilesCmd,
+    },
     /// Look over the whole home folder and say, area by area, whether it is backed up, left out, private, large data or not
     /// covered yet, one JSON object per line, then a summary with installed-software counts. Read-only: names, types and
     /// sizes, never a file's contents; bounded in time. The result is kept in <share>/hestia/survey.json (only you can read it).
@@ -311,6 +316,19 @@ enum TypesCmd {
         /// one of Hestia's kinds, or none
         #[arg(long)]
         kind: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum FilesCmd {
+    /// Read-only: every folder as one JSON line (project, personal, download or saved), then the totals. Sends nothing.
+    Plan {
+        /// the home folder to look at (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// your GitHub user name: a saved clone of someone else's code is listed as something to clone again
+        #[arg(long)]
+        me: Option<String>,
     },
 }
 
@@ -590,6 +608,7 @@ fn run() -> Result<()> {
             AppCmd::EmptyTrash { batch, out } => lifestream::apps::cmd_empty_trash(&batch, &stream_dir(out)?),
         },
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
+        Cmd::Files { cmd: FilesCmd::Plan { home, me } } => lifestream::files::cmd(home, me),
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
         Cmd::Feed { since, limit, before, filter, view, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, view, limit, manifest, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
