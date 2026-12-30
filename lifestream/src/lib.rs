@@ -23,6 +23,7 @@ pub mod home;
 pub mod leftout;
 pub mod machine;
 pub mod models;
+pub mod push;
 pub mod query;
 pub mod reposize;
 pub mod rules;

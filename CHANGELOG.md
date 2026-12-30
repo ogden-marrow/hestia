@@ -5,6 +5,7 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 ## Unreleased
 
 ### Added
+- **`lifestream files push`** (#362, second step): saves unsaved repositories and project folders to private repositories of your own, without changing your folders. A dry run unless `--yes`. Secrets, private places, AI chat transcripts and files over 95 MB are never sent, and nothing goes to a repository GitHub does not confirm is private and yours. No screen yet.
 - **`lifestream files plan`** (#362, first step): a read-only look at what would be lost with this drive (unsaved projects, your own files) and what only needs restore instructions. It sends nothing yet.
 
 ### Fixed

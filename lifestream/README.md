@@ -322,7 +322,45 @@ JSON line per item, `{"path","kind","bytes","why"}`, then `{"event":"summary","g
 
 Build output (`target`, `node_modules`, `.venv`, `__pycache__`, `.cache`) is not counted. Private places are never opened, and
 hidden folders in the home folder are not looked at yet (so game saves kept there are **not** covered). When unsure, a thing
-counts as yours. Nothing is uploaded yet.
+counts as yours. `plan` uploads nothing.
+
+### Saving projects (`lifestream files push`)
+
+```
+lifestream files push [--me USER]     # dry run: what would be saved. Creates and sends nothing.
+lifestream files push --yes           # creates the private repositories and sends
+```
+
+Each `project` item of the plan goes to a private GitHub repository of its own, `saved-<folder>-<8 hex digits>`, on the
+account you signed in to (`lifestream auth login`). The names are remembered in `<share>/hestia/files-push.json`. Both
+forms take `--home DIR` and `--share DIR`.
+
+**Your folder is only read.** No remote is added, no branch, index or file changes, no hook or fsmonitor of yours runs, and
+your own remotes are never pushed to. Git's work happens in a throwaway repository in Hestia's data folder.
+
+**What is sent.** A repository: its branches, tags, stashes, and a snapshot branch holding the files as they are now,
+uncommitted and new files included. A folder without git: one snapshot. Files are stored byte for byte.
+
+**What is never sent** (each is named in the output): anything the secret scanner flags, private places (`deny.rs`), AI
+chat transcripts (`claude-ai` and `.claude/projects` folders, session `.jsonl` files, exported conversations), files over
+95 MB, and untracked downloads (installers, images, models). Ignored files and build folders are not sent; a repository
+inside another is saved on its own. If the **history** holds something that is never sent (or the clone is shallow), no
+history is sent: each branch and stash goes as its files only, under `hestia-saved/`.
+
+**Safety.** Before every push GitHub must say the repository is private and yours; anything else refuses. Nothing is ever
+forced: a rewritten branch is added under `hestia-saved/later/` beside the older copy.
+
+**Getting it back.** The `restore` line of each result (also kept in `files-push.json`) is a `git clone -b
+hestia-saved/snapshot-<id> <repository> <folder>`. Without the record: the folder's name is in the repository's description.
+
+**Output.** One JSON line each: `would_push` (dry run); `pushed` with `repo`, `history`, `left_out`, `left_out_count` and
+`restore`; `nothing` (no files); `failed`; then `summary`. Every line has a plain `message`. One folder failing does not stop
+the others, and the exit code is 1.
+
+**Limits.** The scanner cannot look inside compressed files or recognise a transcript saved as ordinary text. It also flags
+some ordinary code, and the private-place rule covers any name containing `password`, `secret` or `token`: those files are
+left out and named. GitHub does not let Hestia's sign-in send workflow files (`.github/workflows`), so those are left out,
+without history.
 
 ## The whole computer (`lifestream survey`)
 

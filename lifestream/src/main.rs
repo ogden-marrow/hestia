@@ -330,6 +330,21 @@ enum FilesCmd {
         #[arg(long)]
         me: Option<String>,
     },
+    /// Save each project folder of the plan to a private GitHub repository of its own. A dry run unless --yes.
+    Push {
+        /// the home folder to look at (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// the data folder that holds hestia/ (default $XDG_DATA_HOME or ~/.local/share; with --home, inside it)
+        #[arg(long)]
+        share: Option<PathBuf>,
+        /// for the dry run: your GitHub user name, as in `plan` (with --yes the signed-in account is used)
+        #[arg(long)]
+        me: Option<String>,
+        /// create the repositories and send; without this nothing is created or sent
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -581,6 +596,34 @@ fn main() {
     }
 }
 
+/// Where GitHub is and the token from the keyring; without both, one "failed" event and exit 1.
+fn signed_in(out: &mut std::io::Stdout) -> (lifestream::auth::Endpoints, String) {
+    use lifestream::auth::{self, Store};
+    let ep = match auth::Endpoints::from_env() {
+        Ok(e) => e,
+        Err(e) => {
+            auth::failed(out, "other", Some(("message", &e.to_string())));
+            std::process::exit(1);
+        }
+    };
+    let token = match auth::Keyring.get() {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            auth::failed(out, "other", Some(("message", "you are not signed in to GitHub")));
+            std::process::exit(1);
+        }
+        Err(auth::StoreErr::NoKeyring) => {
+            auth::failed(out, "no-keyring", None);
+            std::process::exit(1);
+        }
+        Err(auth::StoreErr::Other(m)) => {
+            auth::failed(out, "other", Some(("message", &format!("the keyring said: {m}"))));
+            std::process::exit(1);
+        }
+    };
+    (ep, token)
+}
+
 fn run() -> Result<()> {
     let cmd = Cli::parse().cmd;
     match cmd {
@@ -609,6 +652,22 @@ fn run() -> Result<()> {
         },
         Cmd::Coverage { home, share: _ } => lifestream::coverage::cmd(home),
         Cmd::Files { cmd: FilesCmd::Plan { home, me } } => lifestream::files::cmd(home, me),
+        Cmd::Files { cmd: FilesCmd::Push { home, share, me, yes } } => {
+            let mut out = std::io::stdout();
+            let share = share.or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+            let data = lifestream::backup::dir_of(share)?;
+            let home = home.or_else(|| std::env::var_os("HOME").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("no home folder"))?;
+            if !yes {
+                return lifestream::push::dry_run(&mut out, &home, &data, me.as_deref());
+            }
+            let (ep, token) = signed_in(&mut out);
+            let exe = std::env::current_exe()?;
+            let ctx = lifestream::push::Ctx { token: &token, ep: &ep, git_base: "https://github.com", exe: &exe, data: &data };
+            if !lifestream::push::push(&mut out, &ctx, &home) {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
         Cmd::Feed { since, limit, before, filter, view, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, view, limit, manifest, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
@@ -683,30 +742,9 @@ fn run() -> Result<()> {
             lifestream::backup::record_private(&lifestream::backup::dir_of(None)?, &repo, private == "true")
         }
         Cmd::Home { what } => {
-            use lifestream::{auth, auth::Store, ghrepo};
+            use lifestream::ghrepo;
             let mut out = std::io::stdout();
-            let ep = match auth::Endpoints::from_env() {
-                Ok(e) => e,
-                Err(e) => {
-                    auth::failed(&mut out, "other", Some(("message", &e.to_string())));
-                    std::process::exit(1);
-                }
-            };
-            let token = match auth::Keyring.get() {
-                Ok(Some(t)) => t,
-                Ok(None) => {
-                    auth::failed(&mut out, "other", Some(("message", "you are not signed in to GitHub")));
-                    std::process::exit(1);
-                }
-                Err(auth::StoreErr::NoKeyring) => {
-                    auth::failed(&mut out, "no-keyring", None);
-                    std::process::exit(1);
-                }
-                Err(auth::StoreErr::Other(m)) => {
-                    auth::failed(&mut out, "other", Some(("message", &format!("the keyring said: {m}"))));
-                    std::process::exit(1);
-                }
-            };
+            let (ep, token) = signed_in(&mut out);
             // sign-in records what it learns about the repository's privacy where backup-state reads it (#269)
             let state = lifestream::backup::dir_of(None).ok();
             let ctx = |settings, exe, today| {
