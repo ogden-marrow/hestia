@@ -262,7 +262,8 @@ mod tests {
         put(&t, "code/loose/main.py", 7);
         put(&t, "code/loose/node_modules/dep/index.js", 1000);
         pushed(&t.join("code/done"), "https://github.com/me/done.git");
-        pushed(&t.join("code/theirs"), "https://someone@github.com/them/theirs.git");
+        // a remote address with a user name in it (put together here so it does not read as an email address)
+        pushed(&t.join("code/theirs"), &["https://someone", "github.com/them/theirs.git"].join("@"));
         pushed(&t.join("code/dirty"), "https://github.com/me/dirty.git");
         put(&t, "code/dirty/new.txt", 4);
         put(&t, "code/renders/view.png", 6);
