@@ -69,6 +69,11 @@ like a secret (the original is never touched). It pushes only to a private GitHu
 URL git will actually use, and only if the new commits scan clean; otherwise it says why and does not push.
 Set `HESTIA_AUTOPUSH=0` to turn pushing off.
 
+Once a day, when the computer is quiet, the watcher also writes a **description of the whole computer**
+into `machines/<name>/` of that repository, to read on GitHub: hardware, the drive from `/`, installed
+software, Steam games, the home folder and every project with whether it is safe anywhere else, and what
+was not looked into (`lifestream describe`; names, sizes, dates and README titles only).
+
 ### Rebuilding a computer
 
 `~/.local/libexec/hestia/bootstrap.sh <home-repo>` (path under your install prefix) restores a computer from what

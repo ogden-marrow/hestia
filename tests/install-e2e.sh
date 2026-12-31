@@ -7,8 +7,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"   # keep the toolchain findable
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-export HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share" XDG_RUNTIME_DIR="$T" PREFIX="$T/home/.local" HESTIA_HOME="$T/home/Home" HESTIA_NOW=1
-mkdir -p "$T/bin" "$HOME"
+export HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share" XDG_RUNTIME_DIR="$T" PREFIX="$T/home/.local" HESTIA_HOME="$T/home/Home" HESTIA_NOW=1 HESTIA_ROOT_DIR="$T/drive" HESTIA_PSI_DIR="$T/psi" HESTIA_POWER_DIR="$T/power"
+mkdir -p "$T/bin" "$HOME" "$T/drive/etc"   # the description of the computer looks at a stand-in drive, never the real one
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for c in systemctl pkill gsettings gtk-update-icon-cache update-desktop-database dconf; do printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\n' "$c" "$T" > "$T/bin/$c"; done
 chmod +x "$T"/bin/*
@@ -79,6 +79,8 @@ ls "$HESTIA_HOME"/machines/*/machine.toml >/dev/null 2>&1 || fail "the watcher d
 grep -q "FAILED: not pushed: remote is not a GitHub repository" "$XDG_DATA_HOME/hestia/watch.json" || fail "the watcher must refuse a remote that is not a private GitHub repository: $(cat "$XDG_DATA_HOME/hestia/watch.json")"
 [ -z "$(git -C "$T/remote.git" rev-parse --verify -q main 2>/dev/null)" ] || fail "something was pushed to a non-GitHub remote"
 [ -z "$(git -C "$HESTIA_HOME" status --short)" ] || fail "the home repository is not clean after a capture"
+ls "$HESTIA_HOME"/machines/*/README.md "$HESTIA_HOME"/machines/*/drive.md >/dev/null 2>&1 || fail "the watcher did not describe this computer: $(tail -3 "$XDG_DATA_HOME/hestia/watch.err" 2>&1)"
+grep -q "machine: description of this computer updated" <<<"$(git -C "$HESTIA_HOME" log --format=%s)" || fail "the description is not its own commit"
 
 # 3b. one setting decides: pointing it elsewhere (absolute, ~/ and relative forms) moves the watcher, and nothing else is touched
 before=$(git -C "$HESTIA_HOME" rev-list --count HEAD)

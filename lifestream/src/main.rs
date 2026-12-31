@@ -239,6 +239,27 @@ enum Cmd {
         #[arg(long, global = true)]
         manifest: Option<PathBuf>,
     },
+    /// Describe this whole computer, from / down, as pages to browse in your private home repository: hardware, the drive,
+    /// software, games, the home folder, every project and whether it is safe elsewhere, and what was not looked into.
+    /// Names, sizes, dates and README titles only; private places are never opened. Without --write it only prints.
+    /// Contract in lifestream/README.md.
+    Describe {
+        /// write the pages into machines/<computer name>/ of your home repository (no other folder is accepted)
+        #[arg(long)]
+        write: bool,
+        /// the home repository (default: `home=` in the settings, else ~/Home)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// the home folder to look at (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// the data folder that holds hestia/ (default $XDG_DATA_HOME or ~/.local/share; with --home, inside it)
+        #[arg(long)]
+        share: Option<PathBuf>,
+        /// stop looking after this many seconds; an unfinished look never replaces a finished description
+        #[arg(long, default_value_t = lifestream::describe::DEFAULT_SECONDS)]
+        seconds: u64,
+    },
     /// Fingerprint this computer into machines/<name>/machine.toml (--write), or just print it
     Machine {
         /// the home repository (default: search upward for tree.toml)
@@ -669,6 +690,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
+        Cmd::Describe { write, repo, home, share, seconds } => lifestream::describe::cmd(write, repo, home, share, seconds),
         Cmd::Feed { since, limit, before, filter, view, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, view, limit, manifest, &stream_dir(out)?),
         Cmd::Folder { cmd, out, manifest } => {
             let stream = stream_dir(out)?;

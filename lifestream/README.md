@@ -404,6 +404,50 @@ No link is followed and no other filesystem entered. Up to 3 million entries, 1 
 
 **The cache**, `<share>/hestia/survey.json` (mode 600, written whole): `{"at":"<RFC3339>","areas":[...all areas, the fields above],"summary":{...the summary without "event"}}`. It lists file names, so it stays on this computer: it is never written inside the home repository and `.local/share/hestia` is on the never-capture list.
 
+## Describing the computer (`lifestream describe`)
+
+```
+lifestream describe                          # print the pages; changes nothing
+lifestream describe --write [--repo DIR]     # write them into machines/<computer name>/ of your home repository
+```
+
+A description of the whole computer, from `/` down, as markdown pages to browse in the private home repository.
+
+| page under `machines/<name>/` | what is in it |
+|---|---|
+| `README.md` | the index, and how much is only on this computer |
+| `hardware.md` | computer, processor, memory, graphics, disks, system |
+| `drive.md` | every top folder of `/` with size, file count and what it is; one level inside `/usr`, `/var`, `/opt`, `/srv`, `/home` |
+| `software.md` | how many programs come from each source, linking the lists in `applications/`; what was installed by hand |
+| `games.md` | installed Steam games (the folder names under `steamapps/common`), their size and library |
+| `home.md`, `home/*.md` | your folders and, inside each, their folders: size, files, last change, what kinds, and whether it is safe elsewhere; hidden settings and app data by place |
+| `projects.md` | every repository and project folder: README title, last change, size, where it is saved, how to get it back (including its private `saved-*` repository from `files push`) |
+| `downloads.md` | what needs no backup, and how to get it back |
+| `not-looked-at.md` | private places (names only), folders only an administrator can read, and the other limits |
+
+**Rules.** Only names, sizes, dates and a README's first heading; no other file of yours is opened (git is asked what it
+holds, and Hestia's own lists are read). Files are summarised, never listed one by one. Private places (`deny.rs` and your
+`sensitive = true` rules) are never opened; no link is followed and no other filesystem entered; `/proc`, `/sys`, `/dev`,
+`/run` and temporary folders are not measured. Every line goes past the secret scanner and one that trips it is left out.
+
+**The same computer gives the same pages:** no time of writing, sizes and counts are rounded, dates are days or months, so
+an unchanged computer makes no commit. A busy computer changes, and its pages with it.
+
+**Writing** is refused for any folder but your home repository (`home=` in the settings, else `~/Home`). Only pages that
+carry Hestia's mark on their first line are replaced or removed; your own files there are left alone. A look that runs out
+of time (`--seconds`, default 300) never replaces a finished description. `--home` and `--share` look elsewhere, as for
+`survey`.
+
+**The watcher** runs it at most once a day, only when the computer is quiet and on mains power, only for the repository the
+setting names, and commits it as `machine: description of this computer updated`; the push is the usual one, which refuses
+anything but your private repository. A failure is noted in the status and never stops the backup. `HESTIA_DESCRIBE=0`
+turns it off.
+
+**Limits.** "Safe elsewhere" is what this computer knows: a file of the home repository counts only once it is committed
+and sent (compared with `origin/main`), a remote is not asked, a private copy is as old as its date
+("changed since" goes by file dates), and files git ignores are in no copy. Projects without git inside the home
+repository are not listed as projects. Hidden folders are measured but not searched for projects.
+
 ## Left out and why (`lifestream left-out`)
 
 ```

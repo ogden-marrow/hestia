@@ -9,6 +9,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 w="$here/packaging/libexec/watch.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T" HESTIA_NOW=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL="$T/home/.gitconfig"
+export HESTIA_DESCRIBE=0   # describing the computer is tests/watcher.sh's job, and would look at the real drive here
 unset XDG_DATA_HOME
 mkdir -p "$HOME"
 case "$HOME" in "$T"/*) ;; *) echo "FAIL: HOME is not in the sandbox: $HOME" >&2; exit 1 ;; esac

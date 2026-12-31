@@ -14,6 +14,7 @@ pub mod backup;
 pub mod bundle;
 pub mod coverage;
 pub mod deny;
+pub mod describe;
 pub mod domains;
 pub mod feed;
 pub mod files;
