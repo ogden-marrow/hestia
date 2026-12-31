@@ -112,8 +112,47 @@ pub fn set_home_setting(file: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The path of this program that stays put. An installed build lives in `<prefix>/lib/hestia/builds/<id>/`, which is removed
+/// two updates later; `<prefix>/lib/hestia/current` is the link that always points at the installed one.
+fn stable_program(exe: &Path) -> PathBuf {
+    let build = exe.ancestors().nth(2).filter(|_| exe.parent().is_some_and(|b| b.ends_with("bin")));
+    let root = build.and_then(Path::parent).filter(|builds| builds.ends_with("lib/hestia/builds")).and_then(Path::parent);
+    match (root, exe.file_name()) {
+        (Some(root), Some(name)) => Some(root.join("current/bin").join(name)).filter(|p| p.is_file()).unwrap_or_else(|| exe.to_path_buf()),
+        _ => exe.to_path_buf(),
+    }
+}
+
+/// The key of a repository's git settings that names the helper for GitHub.
+const HELPER_KEY: &str = "credential.https://github.com.helper";
+
+/// Versions before this one stored the helper with a build's own path, which stops existing. Put the stable path there
+/// instead. Only Hestia's own line in this repository's settings is changed. True when something was changed.
+pub fn repair_helper(repo: &Path) -> Result<bool> {
+    if !repo.join(".git").exists() {
+        return Ok(false);
+    }
+    let git = |args: &[&str]| Command::new("git").arg("-C").arg(repo).args(["config", "--local"]).args(args).output();
+    let stored = git(&["--get-all", HELPER_KEY])?;
+    let mut changed = false;
+    for old in String::from_utf8_lossy(&stored.stdout).lines() {
+        let Some(program) = old.strip_prefix("!'").and_then(|v| v.strip_suffix("' auth git-credential")) else { continue };
+        if stable_program(Path::new(program)) == Path::new(program) {
+            continue;
+        }
+        let new = helper_for(Path::new(program))?;
+        let done = git(&["--fixed-value", "--replace-all", HELPER_KEY, &new, old])?;
+        if !done.status.success() {
+            bail!("git config: {}", String::from_utf8_lossy(&done.stderr).trim());
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// The credential helper git should use for this repository: ours, which answers from the keyring.
 fn helper_for(exe: &Path) -> Result<String> {
+    let exe = stable_program(exe);
     let p = exe.to_string_lossy();
     if p.contains('\'') {
         bail!("the Hestia program path has a quote in it; cannot hand it to git safely");
@@ -259,7 +298,7 @@ pub fn adopt(out: &mut dyn Write, c: &Ctx, full: &str, dest: &Path) -> bool {
         }
     }
     // pushes from this repository use the keyring too
-    let _ = git_ok(&["-C", &dest.to_string_lossy(), "config", "credential.https://github.com.helper", &helper], None);
+    let _ = git_ok(&["-C", &dest.to_string_lossy(), "config", HELPER_KEY, &helper], None);
     if let Err(e) = crate::machine::write(dest, &crate::machine::probe(today)) {
         return other(out, &format!("could not register this computer: {e}"));
     }
@@ -347,7 +386,7 @@ pub fn create(out: &mut dyn Write, c: &Ctx, name: &str, dest: &Path) -> bool {
     }
     let d = dest.to_string_lossy().to_string();
     let url = format!("{git_base}/{full}.git");
-    for args in [vec!["-C", d.as_str(), "remote", "add", "origin", url.as_str()], vec!["-C", d.as_str(), "config", "credential.https://github.com.helper", helper.as_str()]] {
+    for args in [vec!["-C", d.as_str(), "remote", "add", "origin", url.as_str()], vec!["-C", d.as_str(), "config", HELPER_KEY, helper.as_str()]] {
         if let Err(e) = git_ok(&args, None) {
             return other(out, &e.to_string());
         }
@@ -513,6 +552,39 @@ mod tests {
 
     fn adopt_routes(private: bool, tree: bool) -> Vec<(String, u16, String)> {
         vec![me(), ("/repos/ada/home".into(), 200, format!(r#"{{"private":{private}}}"#)), ("/repos/ada/home/contents/tree.toml".into(), if tree { 200 } else { 404 }, "{}".into())]
+    }
+
+    #[test]
+    fn the_stored_helper_names_the_stable_path_and_a_stale_one_is_repaired() {
+        let root = std::env::temp_dir().join(format!("ls-ghrepo-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("prefix/lib/hestia");
+        for build in ["builds/b1/bin", "builds/b2/bin"] {
+            std::fs::create_dir_all(lib.join(build)).unwrap();
+            std::fs::write(lib.join(build).join("lifestream"), "").unwrap();
+        }
+        let b1 = lib.join("builds/b1/bin/lifestream");
+        assert_eq!(stable_program(&b1), b1, "no `current` link: the program itself");
+        std::os::unix::fs::symlink("builds/b2", lib.join("current")).unwrap();
+        let stable = lib.join("current/bin/lifestream");
+        assert_eq!(helper_for(&b1).unwrap(), format!("!'{}' auth git-credential", stable.display()));
+        for other in ["/usr/bin/lifestream", "/x/target/release/lifestream", "/x/lib/hestia/builds/lifestream"] {
+            assert_eq!(stable_program(Path::new(other)), Path::new(other));
+        }
+
+        let repo = root.join("Home");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        let gone = format!("!'{}' auth git-credential", lib.join("builds/pruned-long-ago/bin/lifestream").display());
+        let theirs = "!'/usr/bin/gh' auth git-credential";
+        git(&repo, &["config", "--add", HELPER_KEY, theirs]);
+        git(&repo, &["config", "--add", HELPER_KEY, &gone]);
+        assert!(repair_helper(&repo).unwrap());
+        let now = Command::new("git").arg("-C").arg(&repo).args(["config", "--local", "--get-all", HELPER_KEY]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&now.stdout), format!("{theirs}\n!'{}' auth git-credential\n", stable.display()));
+        assert!(!repair_helper(&repo).unwrap(), "already right: nothing changes");
+        assert!(!repair_helper(&root.join("nowhere")).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

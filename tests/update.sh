@@ -91,10 +91,15 @@ git -C "$src" checkout -q -- CHANGELOG.md
 
 # 7. apply: fetch, build, test, switch in that order, then updated; the checkout is fast-forwarded; the old build is kept
 : > "$T/calls.log"
+# a home repository an earlier version set up names that build's own folder, which gets pruned: the switch repairs it
+git init -q "$HESTIA_HOME" 2>/dev/null || true
+git -C "$HESTIA_HOME" config --local credential.https://github.com.helper "!'$PREFIX/lib/hestia/builds/long-gone/bin/lifestream' auth git-credential"
 out="$("$LS" update apply)" || fail "apply failed: $out $(tail -5 "$XDG_DATA_HOME/hestia/update.log" 2>&1)"
 [ "$(printf '%s\n' "$out" | grep -o '"step":"[a-z]*"' | uniq | sed 's/"step"://; s/"//g' | paste -sd,)" = "fetch,build,test,switch" ] || fail "the steps are not fetch, build, test, switch: $out"
 [ "$(printf '%s\n' "$out" | tail -1)" = "{\"event\":\"updated\",\"from\":\"$A\",\"needs_relogin\":false,\"to\":\"$B\"}" ] || fail "no updated event from A to B: $out"
 [ "$(id "$src")" = "$B" ] && [ "$(installed)" = "$B" ] || fail "the checkout or install.json is not at the new build"
+helper="$(git -C "$HESTIA_HOME" config --local --get-all credential.https://github.com.helper)"
+[ "$helper" = "!'$PREFIX/lib/hestia/current/bin/lifestream' auth git-credential" ] || fail "the stale credential helper was not repaired: $helper"
 [ "$(build_of current)" = "$B" ] && [ "$(build_of previous)" = "$A" ] && [ "$(builds)" = 2 ] || fail "after an update: current $(build_of current), previous $(build_of previous), $(builds) builds"
 "$LS" --version >/dev/null || fail "the updated lifestream does not run"
 grep -q "restart hestia-watch.timer" "$T/calls.log" && fail "the watch timer was restarted although its unit did not change"

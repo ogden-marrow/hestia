@@ -853,6 +853,11 @@ fn run() -> Result<()> {
                 }
                 UpdateCmd::Switch { prefix, dir } => {
                     lifestream::update::switch(&prefix, &dir)?;
+                    // a home repository set up by an earlier build may still name that build's folder, now removed
+                    let home_repo = settings_home().or_else(|| std::env::var_os("HESTIA_HOME").map(PathBuf::from));
+                    if let Some(Err(e)) = home_repo.map(|r| lifestream::ghrepo::repair_helper(&r)) {
+                        eprintln!("could not update how your home repository signs in: {e:#}");
+                    }
                     true
                 }
             };
