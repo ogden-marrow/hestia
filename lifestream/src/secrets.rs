@@ -53,9 +53,49 @@ const RULES: &[(&str, &str)] = &[
     ("secret assignment", r#"(?i)\b[a-z0-9_]*(?:api[_\-]?key|secret|token|passw(?:or)?d|credential)[a-z0-9_]*["']?\s*[=:]\s*['"]?[A-Za-z0-9_\-/+=.]{16,}"#),
 ];
 
-fn compiled() -> &'static Vec<(&'static str, Regex)> {
-    static C: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
-    C.get_or_init(|| RULES.iter().map(|(n, p)| (*n, Regex::new(p).expect("rule compiles"))).collect())
+/// In source code a value that is not quoted is an expression (`secret = key.to_bytes()`), so these name=value rules take
+/// the place of the ones above: the value has to be written out.
+const CODE_RULES: &[(&str, &str)] = &[
+    ("secret setting", concat!(r"(?i)^\s*(?:export\s+)?", secret_name!(), r#"\s*=\s*["'][^"'\s$(){}<>]{8,}["']"#)),
+    ("secret argument", concat!(r#"(?i)(?:[?&"'`]|--)"#, secret_name!(), "=", secret_value!())),
+    ("secret assignment", r#"(?i)\b[a-z0-9_]*(?:api[_\-]?key|secret|token|passw(?:or)?d|credential)[a-z0-9_]*["']?(?:\s*:\s*[&a-z0-9_<>'\[\] ]{1,40})?\s*(?:=|:|=>|:=)\s*(?:b|r|u|f)?["'`][A-Za-z0-9_\-/+=.]{16,}["'`]"#),
+];
+/// Rules that only guess from a name. The others know the shape of a real key, and apply to every file.
+const GUESSES: &[&str] = &["password literal", "secret setting", "secret argument", "secret flag", "curl credentials", "secret assignment"];
+const CODE_EXTENSIONS: &[&str] = &["rs", "py", "c", "cc", "cpp", "cxx", "h", "hpp", "hxx", "cs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "java", "kt", "swift", "css", "scss"];
+
+/// What sort of file the bytes came from: the guessing rules read differently in source code and in compiled programs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Style { Text, Code, Program }
+
+pub fn is_code(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| CODE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+pub fn style_of(name: &str, head: &[u8]) -> Style {
+    let program = head.starts_with(b"\x7fELF") || (head.starts_with(b"MZ") && head.iter().take(4096).any(|b| *b == 0));
+    if program { Style::Program } else if is_code(name) { Style::Code } else { Style::Text }
+}
+
+fn compiled(style: Style) -> &'static [(&'static str, Regex)] {
+    static C: [OnceLock<Vec<(&'static str, Regex)>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    C[style as usize].get_or_init(|| {
+        RULES.iter().filter_map(|(name, pattern)| {
+            let pattern = match style {
+                Style::Text => *pattern,
+                Style::Program if GUESSES.contains(name) => return None,
+                Style::Program => *pattern,
+                Style::Code => CODE_RULES.iter().find(|(n, _)| n == name).map_or(*pattern, |(_, p)| *p),
+            };
+            Some((*name, Regex::new(pattern).expect("rule compiles")))
+        }).collect()
+    })
+}
+
+/// A value that says it is to be filled in (`your-api-key`, `changeme`) is not a secret.
+fn placeholder(found: &[u8]) -> bool {
+    let value = found.iter().position(|b| matches!(b, b'=' | b':')).map_or(found, |i| &found[i + 1..]).to_ascii_lowercase();
+    [&b"changeme"[..], b"placeholder", b"xxxxxx", b"your-", b"your_"].iter().any(|w| value.windows(w.len()).any(|x| x == *w))
 }
 
 /// Lines longer than this are scanned in pieces that overlap, so memory stays small whatever the file holds
@@ -64,7 +104,17 @@ const PIECE: usize = 1 << 20;
 const OVERLAP: usize = 4096;
 
 /// Every place in a stream that looks like a secret, one finding per line per rule, read piece by piece.
-pub fn scan_reader(mut r: impl std::io::BufRead) -> std::io::Result<Vec<Finding>> {
+pub fn scan_reader(r: impl std::io::BufRead) -> std::io::Result<Vec<Finding>> {
+    scan_as(r, Style::Text)
+}
+
+/// The same, knowing which file the bytes are from.
+pub fn scan_reader_named(name: &str, mut r: impl std::io::BufRead) -> std::io::Result<Vec<Finding>> {
+    let style = style_of(name, r.fill_buf()?);
+    scan_as(r, style)
+}
+
+fn scan_as(mut r: impl std::io::BufRead, style: Style) -> std::io::Result<Vec<Finding>> {
     use std::io::{BufRead, Read};
     let (mut out, mut buf, mut line) = (Vec::<Finding>::new(), Vec::new(), 1usize);
     loop {
@@ -72,8 +122,9 @@ pub fn scan_reader(mut r: impl std::io::BufRead) -> std::io::Result<Vec<Finding>
         if n == 0 { break; }
         let ended = buf.last() == Some(&b'\n');
         if ended { buf.pop(); }
-        for (rule, re) in compiled() {
-            if re.is_match(&buf) && !out.iter().rev().take_while(|f| f.line == line).any(|f| f.rule == *rule) {
+        for (rule, re) in compiled(style) {
+            let hit = if GUESSES.contains(rule) { re.find_iter(&buf).any(|m| !placeholder(m.as_bytes())) } else { re.is_match(&buf) };
+            if hit && !out.iter().rev().take_while(|f| f.line == line).any(|f| f.rule == *rule) {
                 out.push(Finding { rule, line });
             }
         }
@@ -86,6 +137,11 @@ pub fn scan_reader(mut r: impl std::io::BufRead) -> std::io::Result<Vec<Finding>
 /// Every place in `data` that looks like a secret.
 pub fn scan(data: &[u8]) -> Vec<Finding> {
     scan_reader(data).expect("reading memory cannot fail")
+}
+
+/// Every place in the file `name` holding `data` that looks like a secret.
+pub fn scan_file(name: &str, data: &[u8]) -> Vec<Finding> {
+    scan_reader_named(name, data).expect("reading memory cannot fail")
 }
 
 /// `path` if it is a file, or every file below it if it is a folder (never `.git`, never through a symlink).
@@ -124,7 +180,7 @@ pub fn scan_git(repo: &std::path::Path, scope: Scope) -> anyhow::Result<Vec<(Str
     anyhow::ensure!(out.status.success(), "git failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     let (mut found, mut file, mut added, mut left) = (Vec::new(), String::from("?"), Vec::new(), 0usize);
     let flush = |file: &str, added: &mut Vec<u8>, found: &mut Vec<(String, Finding)>| {
-        for f in scan(added) { found.push((file.to_string(), f)); }
+        for f in scan_file(file, added) { found.push((file.to_string(), f)); }
         added.clear();
     };
     // The hunk header says how many lines it adds, so an added line that itself starts with "++" is never mistaken for a file header.
@@ -164,6 +220,33 @@ mod tests {
         ] {
             assert!(rules(&text).contains(&want), "{want} not found in a line shaped like {}", want);
         }
+    }
+
+    #[test]
+    fn expressions_in_source_code_are_not_secrets_and_written_out_values_are() {
+        let found = |name: &str, text: &str| !scan_file(name, text.as_bytes()).is_empty();
+        for code in [
+            "let shared_secret = pair_setup.process_m6(&m6)?;", "let secret = signing_key.to_bytes();", "password: Spake2pVerifierPassword::new_from_ref(",
+            "requires_password: airplay.requires_password || raop.requires_password,", "api_key=self.configuration.api_key,", "VK_STRUCTURE_TYPE_DATA_TOKEN_NV = 1000134000,",
+        ] {
+            assert!(!found("x.rs", code) && !found("x.py", code), "false alarm in code: {code}");
+        }
+        let v = fake("", 24);
+        for code in [format!("let api_key = \"{v}\";"), format!("const TOKEN: &str = \"{v}\";"), format!("password = '{v}'"), format!("{{\"client_secret\": \"{v}\"}}"), format!("get(\"/x?token={v}\")"), fake("ghp_", 40)] {
+            assert!(found("x.rs", &code), "missed in code: {code}");
+        }
+        // the same unquoted value in a settings file is still a secret
+        assert!(found(".env", &format!("API_TOKEN={v}")) && found("notes.md", &format!("token: {v}")) && found("run.sh", &format!("PASSWORD={v}")));
+    }
+
+    #[test]
+    fn placeholders_and_words_inside_programs_are_not_secrets_but_real_key_shapes_are() {
+        assert!(scan_file("a.env", b"API_KEY=your-api-key-goes-here\nDB_PASSWORD=changeme123456").is_empty());
+        let mut program = b"MZ\0\0".to_vec();
+        program.extend_from_slice(format!("\n--password={}\n", fake("", 20)).as_bytes());
+        assert!(scan_file("tool.exe", &program).is_empty());
+        program.extend_from_slice(fake("ghp_", 40).as_bytes());
+        assert_eq!(scan_file("tool.exe", &program).len(), 1);
     }
 
     #[test]

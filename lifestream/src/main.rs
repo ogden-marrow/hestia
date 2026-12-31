@@ -815,7 +815,7 @@ fn run() -> Result<()> {
                 let mut files = Vec::new();
                 for p in &paths { if std::fs::metadata(p).is_ok_and(|m| m.is_file()) { files.push(p.clone()); } else if let Err(e) = lifestream::secrets::files_under(p, &mut files) { eprintln!("could not read {}: {e}", p.display()); broke = true; } }
                 for p in &files {
-                    match std::fs::File::open(p).and_then(|f| lifestream::secrets::scan_reader(std::io::BufReader::new(f))) {
+                    match std::fs::File::open(p).and_then(|f| lifestream::secrets::scan_reader_named(&p.to_string_lossy(), std::io::BufReader::new(f))) {
                         Ok(fs) => for f in fs { say(p.as_os_str().as_bytes(), f.line, f.rule) },
                         Err(e) => { eprintln!("could not read {}: {e}", p.display()); broke = true; }
                     }
