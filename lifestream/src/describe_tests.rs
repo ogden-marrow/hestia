@@ -153,6 +153,29 @@ fn nothing_private_and_no_file_contents_appear() {
 }
 
 #[test]
+fn names_that_suggest_secrets_inside_caches_and_packages_are_counted_not_listed() {
+    let f = fake();
+    for p in [
+        ".cargo/registry/src/index/token-stream-9.9/lib.rs", ".cargo/registry/src/index/secrecy/src/secret/a.rs", ".cache/tool/tokens/a",
+        ".npm/_cacache/secret-thing/a", "code/engine/node_modules/csrf-token/i.js", "go/pkg/mod/some-secret/a.go",
+        "Documents/Tokens of thanks/a.txt",
+    ] {
+        put(&f.home, p, "");
+    }
+    let d = describe(&computer(&f), &f.repo, LONG).unwrap();
+    let hidden = page(&d, "not-looked-at.md");
+    for line in ["- in `.cargo`: 2 folders", "- in `.cache`: 1 folder", "- in `.npm`: 1 folder", "- in `code`: 1 folder", "- in `go`: 1 folder"] {
+        assert!(hidden.lines().any(|l| l == line), "{line}\n{hidden}");
+    }
+    for never in ["token-stream", "secrecy", "csrf-token", "some-secret", "secret-thing", "tool/tokens"] {
+        assert!(!all(&d).contains(never), "{never}\n{hidden}");
+    }
+    // your own folders are still named, and the places that hold keys still are
+    assert!(hidden.contains("| `Documents/Tokens of thanks` |") && hidden.contains("| `.ssh` |"), "{hidden}");
+    assert!(!all(&d).contains(SENTINEL));
+}
+
+#[test]
 fn the_drive_the_games_the_projects_and_what_is_safe() {
     let f = fake();
     let d = describe(&computer(&f), &f.repo, LONG).unwrap();

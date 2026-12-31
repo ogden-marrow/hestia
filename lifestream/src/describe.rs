@@ -62,6 +62,8 @@ const ROOT_WHAT: &[(&str, &str)] = &[
 ];
 /// Never looked into: what is there changes by the minute.
 const PASSING: &[&str] = &["proc", "sys", "dev", "run", "tmp", "var/tmp"];
+/// With `files::REBUILT`: where caches and downloaded packages are kept.
+const PACKAGES: &[&str] = &[".cargo", ".rustup", ".npm", ".nvm", ".pyenv", ".yarn", ".pnpm-store", ".bun", ".gradle", ".m2", ".nuget", ".vscode", "site-packages", "cache", "caches"];
 /// Steam's own parts, not games.
 const STEAM_TOOLS: &[&str] = &["Proton", "SteamLinuxRuntime", "Steamworks", "Steam.dll", "Steam Controller"];
 
@@ -1026,6 +1028,14 @@ fn downloads(k: &Known) -> String {
     s
 }
 
+/// Is this folder inside a cache or downloaded packages? A name there that says "secret" or "token" is nearly always a
+/// library named after them, and there can be hundreds, so they are counted and not listed.
+fn downloaded(rel: &str) -> bool {
+    let mut above: Vec<String> = rel.split('/').map(str::to_lowercase).collect();
+    above.pop(); // the folder's own name does not count
+    above.iter().any(|p| files::REBUILT.contains(&p.as_str()) || PACKAGES.contains(&p.as_str())) || above.windows(2).any(|w| w == ["go", "pkg"])
+}
+
 fn not_looked_at(k: &Known) -> String {
     let mut s = page("What Hestia did not look into", Some("README.md"));
     s.push_str("## Private places\n\nThey can hold keys, sign-ins or passwords, so they are never opened. Only the names are given.\n\n");
@@ -1033,13 +1043,26 @@ fn not_looked_at(k: &Known) -> String {
     for p in k.mine.iter().filter(|p| fs::symlink_metadata(k.home.join(p)).is_ok()) {
         places.entry(p.clone()).or_insert("private by your own rule");
     }
+    // one line per top folder of the home folder for what is in caches and packages
+    let mut cached: BTreeMap<&str, u64> = BTreeMap::new();
     for p in &k.walk.private_folders {
-        if !places.keys().any(|d| under(p, d)) {
+        if places.keys().any(|d| under(p, d)) {
+            continue;
+        }
+        if downloaded(p) {
+            *cached.entry(p.split('/').next().unwrap_or(p)).or_default() += 1;
+        } else {
             places.insert(p.clone(), "its name suggests passwords or keys");
         }
     }
     let rows: Vec<Vec<String>> = places.iter().filter(|(p, _)| listable(p)).map(|(p, why)| vec![code(p), why.to_string()]).collect();
     table(&mut s, &["Place", "Why"], &rows);
+    if !cached.is_empty() {
+        s.push_str("\nCaches and downloaded packages hold more folders with such names, mostly libraries named after them. They are not opened either, only counted:\n\n");
+        for (top, n) in cached.iter().filter(|(top, _)| listable(top)) {
+            s.push_str(&format!("- in {}: {}\n", code(top), plural(*n, "folder")));
+        }
+    }
     if k.walk.private_files > 0 {
         s.push_str(&format!("\nAnd {} whose names suggest secrets: not opened, not named.\n", plural(k.walk.private_files, "file")));
     }

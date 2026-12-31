@@ -501,7 +501,7 @@ A description of the whole computer, from `/` down, as markdown pages to browse 
 | `home.md`, `home/*.md` | your folders and, inside each, their folders: size, files, last change, what kinds, and whether it is safe elsewhere; hidden settings and app data by place |
 | `projects.md` | every repository and project folder: README title, last change, size, where it is saved, how to get it back (including its private `saved-*` repository from `files push`) |
 | `downloads.md` | what needs no backup, and how to get it back |
-| `not-looked-at.md` | private places (names only), folders only an administrator can read, and the other limits |
+| `not-looked-at.md` | private places (names only; inside caches and downloaded packages only a count per top folder), folders only an administrator can read, and the other limits |
 
 **Rules.** Only names, sizes, dates and a README's first heading; no other file of yours is opened (git is asked what it
 holds, and Hestia's own lists are read). Files are summarised, never listed one by one. Private places (`deny.rs` and your
