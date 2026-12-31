@@ -984,7 +984,7 @@ mod tests {
     fn agreeing(s: &mut State, root: &str, kind: &str) {
         use lifestream::bundle::{Cached, Suggestion};
         let g = |m: &str| Suggestion { model: m.into(), kind: kind.into(), what: String::new() };
-        s.suggestions.insert(root.to_string(), Cached { fingerprint: "f".into(), kinds: String::new(), suggestions: vec![g("a"), g("b")] });
+        s.suggestions.insert(root.to_string(), Cached { fingerprint: "f".into(), kinds: String::new(), contents: String::new(), suggestions: vec![g("a"), g("b")] });
     }
 
     #[test]

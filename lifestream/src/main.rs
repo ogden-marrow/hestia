@@ -58,7 +58,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ViewsCmd,
     },
-    /// Embed record names/tags with a LOCAL model so `ask` can search by meaning
+    /// Embed record names, tags and short excerpts with a LOCAL model so `ask` can search by meaning
     Embed {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -86,7 +86,7 @@ enum Cmd {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Ask both local models what each unclassified folder is (cached; run after a scan)
+    /// Ask both local models what each unclassified folder is, from names and short excerpts (cached; run after a scan)
     Suggest {
         #[arg(long)]
         out: Option<PathBuf>,
@@ -987,7 +987,8 @@ fn run() -> Result<()> {
             let tree_path = lifestream::query::find_up("tree.toml");
             let tree = tree_path.as_ref().and_then(|p| lifestream::tree::Tree::load(p).ok());
             let domains = lifestream::domains::load(tree_path.as_ref().and_then(|p| p.parent()).map(|r| r.join("domains")).as_deref())?;
-            lifestream::bundle::run(&load_all(&stream)?, &stream, &dir, &host.unwrap_or_else(lifestream::models::host), &lifestream::bundle::taxonomy(tree.as_ref(), &domains))
+            let reader = lifestream::excerpt::Reader::this_computer();
+            lifestream::bundle::run(&load_all(&stream)?, &stream, &dir, &host.unwrap_or_else(lifestream::models::host), &lifestream::bundle::taxonomy(tree.as_ref(), &domains), reader.as_ref())
         }
         Cmd::Find { text, tag, kind, year, status, limit, out } => {
             let recs = load_all(&stream_dir(out)?)?;
@@ -1006,7 +1007,8 @@ fn run() -> Result<()> {
             let stream = stream_dir(out)?;
             let recs = load_all(&stream)?;
             let dir = stream.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| stream.clone());
-            lifestream::semantic::embed(&recs, &dir, &host.unwrap_or_else(lifestream::models::host), &model.unwrap_or_else(lifestream::models::embed_model), all)
+            let reader = lifestream::excerpt::Reader::this_computer();
+            lifestream::semantic::embed(&recs, &dir, &host.unwrap_or_else(lifestream::models::host), &model.unwrap_or_else(lifestream::models::embed_model), all, reader.as_ref())
         }
         Cmd::Ask { text, limit, out, host, model } => {
             if text.is_empty() {

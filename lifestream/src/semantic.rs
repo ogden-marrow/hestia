@@ -1,8 +1,10 @@
-//! Phase 1b: find by meaning. Embeds each record's *metadata* (path, kind, tags,
-//! never file contents) with a local model and ranks by cosine similarity.
-//! Fails closed: refuses any host that is not loopback, so file names can
-//! never leave this machine through this module.
+//! Phase 1b: find by meaning. Embeds each record's path, kind, tags and, unless
+//! `read_contents=off`, a short excerpt of the file (`excerpt.rs`) with a local
+//! model and ranks by cosine similarity. Only the vectors are kept, on this computer.
+//! Fails closed: refuses any host that is not loopback, so file names and contents
+//! can never leave this machine through this module.
 
+use crate::excerpt::Reader;
 use crate::{human, Record};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -22,10 +24,10 @@ pub struct Row {
     pub vec: Vec<f32>,
 }
 
-/// File names must never leave this machine: the model host has to be this computer, spelled plainly.
+/// File names and contents must never leave this machine: the model host has to be this computer, spelled plainly.
 /// Strict on purpose: no user info (`http://127.0.0.1@evil.com`), no odd characters, a real loopback address.
 pub fn ensure_local(host: &str) -> Result<()> {
-    let refuse = || bail!("refusing non-local model host '{host}': file names must not leave this machine");
+    let refuse = || bail!("refusing non-local model host '{host}': file names and contents must not leave this machine");
     let Some(rest) = host.strip_prefix("http://").or_else(|| host.strip_prefix("https://")) else { return refuse() };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains(['@', '\\', ' ', '%']) || !authority.is_ascii() {
@@ -46,9 +48,10 @@ pub fn ensure_local(host: &str) -> Result<()> {
     if local { Ok(()) } else { refuse() }
 }
 
-/// A client for the local model server: it never follows a redirect, so a server on this machine cannot send file names elsewhere.
+/// A client for the local model server: it never follows a redirect and never goes through a proxy, so nothing it is told
+/// can be sent elsewhere.
 pub fn local_agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).redirects(0).build()
+    ureq::AgentBuilder::new().timeout(timeout).redirects(0).try_proxy_from_env(false).build()
 }
 
 fn store_paths(dir: &Path, model: &str) -> (PathBuf, PathBuf) {
@@ -143,7 +146,7 @@ fn embed_batch(host: &str, model: &str, dir: &Path, inputs: &[String]) -> Result
     bail!("embedding request failed (is Hestia's model runtime reachable, and is `{model}` downloaded? `lifestream models pull {model}`): {}", last.unwrap())
 }
 
-/// What gets embedded: names and labels only, never contents.
+/// What gets embedded about every record: names and labels. An excerpt of the file is added to it only on its way to the model.
 pub fn doc_text(r: &Record) -> String {
     let src = r.sources.first().or(r.was.first()).map(|s| s.as_str()).unwrap_or("");
     // names are other people's text: cleaned and capped before they reach any model (ordinary names are unchanged)
@@ -154,7 +157,15 @@ fn text_hash(t: &str) -> String {
     format!("{:x}", Sha256::digest(t.as_bytes()))[..16].to_string()
 }
 
-pub fn embed(recs: &[Record], dir: &Path, host: &str, model: &str, all: bool) -> Result<()> {
+/// The file to take this record's excerpt from, and what says it changed. Only files whose text could say something, in
+/// places that may be read.
+fn readable<'a>(reader: &Reader, r: &'a Record) -> Option<(&'a str, String)> {
+    let media = ["image", "video", "audio"].iter().any(|m| r.kind == *m || r.kind.starts_with(&format!("{m}/")));
+    let src = r.sources.first().filter(|_| !media && r.id.starts_with("sha256:") && reader.all_allowed(&r.sources))?;
+    Some((src, reader.stamp(src)?))
+}
+
+pub fn embed(recs: &[Record], dir: &Path, host: &str, model: &str, all: bool, reader: Option<&Reader>) -> Result<()> {
     ensure_local(host)?;
     let existing: HashMap<String, Row> = load(dir, model)?.into_iter().map(|r| (r.id.clone(), r)).collect();
     let eligible: Vec<&Record> = recs
@@ -162,24 +173,43 @@ pub fn embed(recs: &[Record], dir: &Path, host: &str, model: &str, all: bool) ->
         .filter(|r| r.status != "gone" && (all || !r.tags.iter().any(|t| t == "derived")))
         .collect();
     let mut keep: Vec<Row> = Vec::new();
-    let mut todo: Vec<(String, String, String)> = Vec::new(); // id, text, hash
+    let reader = reader.filter(|_| !crate::bundle::cloud_name(model));
+    let mut todo: Vec<(String, String, String, Option<String>)> = Vec::new(); // id, text, hash, file to take an excerpt from
     let mut reused = 0;
     let mut existing = existing;
     for r in &eligible {
         let t = doc_text(r);
-        let h = text_hash(&t);
+        let from = reader.and_then(|x| readable(x, r));
+        // the hash says which file contents went in, without holding any of them
+        let h = match &from {
+            Some((_, stamp)) => text_hash(&format!("{t}\n+contents {stamp}")),
+            None => text_hash(&t),
+        };
         match existing.remove(&r.id) {
             Some(row) if row.text_hash == h => {
                 keep.push(row);
                 reused += 1;
             }
-            _ => todo.push((r.id.clone(), t, h)),
+            _ => todo.push((r.id.clone(), t, h, from.map(|f| f.0.to_string()))),
         }
     }
     eprintln!("{} eligible records: {} already embedded, {} to embed", eligible.len(), reused, todo.len());
     let started = std::time::Instant::now();
+    let reader = reader.filter(|_| todo.iter().any(|c| c.3.is_some()));
+    if reader.is_some() {
+        crate::models::gate(host, dir, Path::new("/sys/class/drm"))?; // a busy card defers before the runtime is woken
+    }
+    if reader.is_some() && !crate::bundle::runs_here(host, model) {
+        bail!("`{model}` is not a model that runs on this computer (or is not downloaded: `lifestream models pull {model}`); nothing was sent. `read_contents=off` in the settings embeds names only.");
+    }
     for (i, chunk) in todo.chunks(BATCH).enumerate() {
-        let texts: Vec<String> = chunk.iter().map(|c| c.1.clone()).collect();
+        let texts: Vec<String> = chunk
+            .iter()
+            .map(|c| match c.3.as_ref().and_then(|src| reader?.read(src)) {
+                Some(excerpt) => format!("{} | {excerpt}", c.1),
+                None => c.1.clone(),
+            })
+            .collect();
         let vecs = embed_batch(host, model, dir, &texts)?;
         for (c, v) in chunk.iter().zip(vecs) {
             keep.push(Row { id: c.0.clone(), text_hash: c.2.clone(), vec: v });
