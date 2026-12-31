@@ -272,8 +272,13 @@ fn archive_entries(path: &Path) -> Option<HashSet<(String, u64)>> {
         return None;
     }
     let o = c.arg(path).env("LC_ALL", "C.UTF-8").stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    Some(listed(&String::from_utf8_lossy(&o.stdout), zip))
+}
+
+/// What `unzip -l` or `tar -tv` printed.
+fn listed(said: &str, zip: bool) -> HashSet<(String, u64)> {
     let mut out = HashSet::new();
-    for line in String::from_utf8_lossy(&o.stdout).lines() {
+    for line in said.lines() {
         // zip: size date time name; tar: mode owner size date time name
         let (before, size_at) = if zip { (3, 0) } else { (5, 2) };
         if !zip && !line.starts_with('-') {
@@ -285,14 +290,18 @@ fn archive_entries(path: &Path) -> Option<HashSet<(String, u64)>> {
             fields.push(field);
             rest = after;
         }
-        let Some(Ok(size)) = fields.get(size_at).map(|s| s.parse::<u64>()) else { continue };
+        // a date has dashes; the line of totals does not
+        if fields.len() < before || !fields[before - 2].contains('-') {
+            continue;
+        }
+        let Ok(size) = fields[size_at].parse::<u64>() else { continue };
         let name = rest.trim_start().trim_start_matches("./");
         out.insert((name.to_string(), size));
         if let Some((_, inner)) = name.split_once('/') {
             out.insert((inner.to_string(), size));
         }
     }
-    Some(out)
+    out
 }
 
 /// A folder left out: how to get it again, when its programs were put there (0: unknown), and whether only what a virtual
@@ -579,6 +588,15 @@ mod tests {
         ] {
             assert!(!fetched(rel, url), "{rel} from {url}");
         }
+    }
+
+    #[test]
+    fn what_unzip_and_tar_list_is_read() {
+        let entry = |n: &str, s: u64| (n.to_string(), s);
+        let zip = "Archive:  a.zip\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n        6  2026-12-31 18:56   kit/one two.txt\n     1234  2026-12-31 18:56   kit/sub/b.bin\n---------                     -------\n     1240                     2 files\n";
+        assert_eq!(listed(zip, true), HashSet::from([entry("kit/one two.txt", 6), entry("one two.txt", 6), entry("kit/sub/b.bin", 1234), entry("sub/b.bin", 1234)]));
+        let tar = "drwxrwxr-x 1000/1000         0 2026-12-31 18:56 kit/\n-rw-rw-r-- 1000/1000         6 2026-12-31 18:56 kit/one two.txt\n";
+        assert_eq!(listed(tar, false), HashSet::from([entry("kit/one two.txt", 6), entry("one two.txt", 6)]));
     }
 
     #[test]
