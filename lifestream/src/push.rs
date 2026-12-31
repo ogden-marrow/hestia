@@ -47,15 +47,17 @@ pub struct Ctx<'a> {
 
 /// What is remembered about one folder.
 #[derive(Serialize, Deserialize, Default, Clone)]
-struct Saved {
+pub(crate) struct Saved {
     /// `owner/name`
-    repo: String,
+    pub(crate) repo: String,
     #[serde(default)]
     snapshot: String,
+    /// when what is saved there was first saved (epoch seconds)
     #[serde(default)]
-    date: i64,
+    pub(crate) date: i64,
+    /// empty until a save has finished
     #[serde(default)]
-    restore: String,
+    pub(crate) restore: String,
 }
 
 type Record = BTreeMap<String, Saved>;
@@ -65,7 +67,7 @@ fn record_path(data: &Path) -> PathBuf {
 }
 
 /// A record that cannot be read is an error, never an empty one: forgetting the names would make second repositories.
-fn load(data: &Path) -> Result<Record> {
+pub(crate) fn load(data: &Path) -> Result<Record> {
     match fs::read(record_path(data)) {
         Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} is damaged", record_path(data).display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Record::new()),
@@ -218,7 +220,7 @@ struct Work<'a> {
 
 // ---- what must never be sent -------------------------------------------------------------------------------------
 
-fn transcript_path(path: &str) -> bool {
+pub(crate) fn transcript_path(path: &str) -> bool {
     let p = path.to_lowercase();
     let parts: Vec<&str> = p.split('/').collect();
     let name = parts.last().copied().unwrap_or("");

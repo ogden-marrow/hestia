@@ -151,6 +151,11 @@ commit_strays() { # words for the message, then the ls-files flags that select t
   g commit -q -m "machine: $words ($(printf '%s\0' "${top[@]}" | firstnames))" -m "Captured automatically when the computer was quiet." -- "${top[@]}"; made=$((made+1))
 }
 made=0
+commit_pages() { # the description of this computer: its pages are one commit of their own
+  local pages=()
+  mapfile -d '' -t pages < <(changed machines | grep -z '\.md$')
+  [ "${#pages[@]}" -eq 0 ] || commit_area describe "description of this computer updated" "${pages[@]}"
+}
 # ---- one commit per kind of change
 commit_all() {
   # every run starts from the last commit: what an earlier run staged but could not commit (no git identity, a commit
@@ -185,6 +190,7 @@ commit_all() {
   [ "$n" -gt 0 ] && commit_area config "config, $n files changed ($files)" "$rel/config" "$rel/dotfiles"
   n=$(changed "$rel/apt-sources" | count)
   [ "$n" -gt 0 ] && commit_area apt "apt sources changed" "$rel/apt-sources"
+  commit_pages
   commit_area machine "machine fingerprint or hardware notes changed" "$rel/MACHINE.txt" machines
   commit_strays "new files captured" -o
   commit_strays "capture files changed" -m -d
@@ -193,6 +199,19 @@ commit_all() {
   [ ! -s "$state/left" ] || die "$(count < "$state/left") change(s) could not be committed (first: $(tr '\0' '\n' < "$state/left" | head -1 | cut -c4-))"
 }
 commit_all
+
+# ---- the description of this computer (machines/<name>/*.md in the home repository, `lifestream describe`): names, sizes,
+# dates and README titles. It looks over the whole drive, so: at most once a day, only on a quiet computer on mains power
+# (also when the capture itself could not wait any longer), only into the home repository the setting names, and never a
+# reason for the backup to fail. After the capture's commits, so it says what is kept; pushed by the same path below.
+described="$(cat "$state/last-describe" 2>/dev/null)"; case "$described" in ''|*[!0-9]*) described=0 ;; esac
+if [ "${HESTIA_DESCRIBE:-1}" != 0 ] && [ "$repo" -ef "$(hestia_home_repo)" ] && [ "$(( $(date +%s) - described ))" -ge 86400 ] \
+   && ! computer_busy && ! on_battery; then
+  date +%s > "$state/last-describe"   # stamped first: a look that dies is tried again tomorrow, not every quarter hour
+  timeout "${HESTIA_DESCRIBE_TIMEOUT:-420}" nice -n 19 ionice -c 3 "$LS" describe --write --repo "$repo" >/dev/null 2>>"$state/watch.err" \
+    || withheld_note="$withheld_note; the description of this computer was not refreshed"
+  commit_pages
+fi
 
 # ---- push automatically, but only to a private GitHub repo (checked on the URL git will really push to,
 # after pushurl and insteadOf rewrites) and only if the shared scanner finds nothing in the new commits

@@ -14,6 +14,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Instant, UNIX_EPOCH};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +37,29 @@ pub struct Item {
     pub bytes: u64,
     /// one plain sentence; for a download, how to get it back
     pub why: String,
+    /// how it was recognised (for `describe`; not part of the output)
+    #[serde(skip)]
+    pub from: From,
+    /// the newest modification time (epoch seconds) of the files counted, 0 if none
+    #[serde(skip)]
+    pub changed: i64,
+}
+
+/// What an item is, as found on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// your own files
+    Files,
+    /// a git repository
+    Repo,
+    /// a project folder without git
+    Folder,
+    /// an unpacked release
+    Unpacked,
+    /// a store's folder (Steam, snap)
+    Store,
+    /// one downloaded file: what it is
+    File(&'static str),
 }
 
 /// Made again by building or running: neither uploaded nor listed.
@@ -82,6 +106,19 @@ fn unpacked_release(name: &str, entries: &[(String, bool)]) -> bool {
     versioned && entries.iter().any(|(e, _)| matches!(e.as_str(), "bin" | "lib" | "LICENSE"))
 }
 
+/// Where this repository was cloned from (`origin`, else the first remote), with any sign-in in the address removed.
+pub(crate) fn origin(dir: &Path) -> Option<String> {
+    let url = git(dir, &["remote", "get-url", "origin"]).or_else(|| {
+        let first = git(dir, &["remote"])?.lines().next()?.to_string();
+        git(dir, &["remote", "get-url", &first])
+    })?;
+    // credentials in a remote address are never repeated
+    Some(match url.split_once("://").and_then(|(s, rest)| rest.split_once('@').map(|(_, h)| format!("{s}://{h}"))) {
+        Some(clean) => clean,
+        None => url,
+    })
+}
+
 /// git that runs nothing of the repository's own: no hooks, no fsmonitor, no index refresh written back.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
@@ -97,10 +134,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// A repository's group and sentence. `me` is the signed-in GitHub user, when known.
 fn repository(dir: &Path, me: Option<&str>) -> (Kind, String) {
-    let url = git(dir, &["remote", "get-url", "origin"]).or_else(|| {
-        let first = git(dir, &["remote"])?.lines().next()?.to_string();
-        git(dir, &["remote", "get-url", &first])
-    });
+    let url = origin(dir);
     let changed = git(dir, &["status", "--porcelain"]).map(|s| s.lines().filter(|l| !scratch(dir, l)).count());
     let unsent = git(dir, &["rev-list", "--count", "--branches", "--not", "--remotes"]).and_then(|s| s.parse::<usize>().ok());
     let stashed = git(dir, &["stash", "list"]).map(|s| s.lines().count()).unwrap_or(0);
@@ -114,11 +148,6 @@ fn repository(dir: &Path, me: Option<&str>) -> (Kind, String) {
     if changed + unsent + stashed > 0 {
         return (Kind::Project, format!("Not on GitHub yet: {changed} changed files, {unsent} unpushed commits, {stashed} stashes"));
     }
-    // credentials in a remote address are never repeated
-    let url = match url.split_once("://").and_then(|(s, rest)| rest.split_once('@').map(|(_, h)| format!("{s}://{h}"))) {
-        Some(clean) => clean,
-        None => url,
-    };
     let mine = me.is_none_or(|m| url.to_ascii_lowercase().contains(&format!("github.com/{}/", m.to_ascii_lowercase())) || url.to_ascii_lowercase().contains(&format!("github.com:{}/", m.to_ascii_lowercase())));
     if mine { (Kind::Saved, "Fully on its remote".into()) } else { (Kind::Download, format!("git clone {url}")) }
 }
@@ -127,36 +156,65 @@ struct Walk<'a> {
     home: &'a Path,
     dev: u64,
     me: Option<&'a str>,
-    /// (path, kind) to (bytes, why)
-    items: BTreeMap<(String, Kind), (u64, String)>,
+    /// more private places than the deny-list's (the person's own), relative to home
+    private: &'a dyn Fn(&str) -> bool,
+    deadline: Option<Instant>,
+    /// the deadline passed: something was not looked at
+    partial: bool,
+    items: BTreeMap<(String, Kind), Found>,
+}
+
+struct Found {
+    bytes: u64,
+    why: String,
+    from: From,
+    changed: i64,
+}
+
+/// Modification time in epoch seconds (0 when unknown).
+fn mtime(m: &fs::Metadata) -> i64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
 impl Walk<'_> {
-    fn add(&mut self, path: &str, kind: Kind, bytes: u64, why: &str) {
-        let e = self.items.entry((path.to_string(), kind)).or_insert_with(|| (0, why.to_string()));
-        e.0 += bytes;
+    fn add(&mut self, path: &str, kind: Kind, from: From, meta: Option<&fs::Metadata>, why: &str) {
+        let e = self.items.entry((path.to_string(), kind)).or_insert_with(|| Found { bytes: 0, why: why.to_string(), from, changed: 0 });
+        if let Some(m) = meta {
+            e.bytes += m.len();
+            e.changed = e.changed.max(mtime(m));
+        }
+    }
+
+    fn skip(&self, rel: &str) -> bool {
+        deny::private_place(rel) || (self.private)(rel)
+    }
+
+    fn late(&mut self) -> bool {
+        let late = self.deadline.is_some_and(|d| Instant::now() >= d);
+        self.partial |= late;
+        late
     }
 
     /// `owner` is the folder the files here are counted under; `rooted` says it is a repository or project, which keeps them all.
-    fn dir(&mut self, dir: &Path, rel: &str, owner: (&str, Kind, &str), rooted: bool, depth: usize) {
-        if depth > MAX_DEPTH || deny::private_place(rel) {
+    fn dir(&mut self, dir: &Path, rel: &str, owner: (&str, Kind, From, &str), rooted: bool, depth: usize) {
+        if depth > MAX_DEPTH || self.skip(rel) || self.late() {
             return;
         }
         let Ok(read) = fs::read_dir(dir) else { return };
         let mut entries: Vec<(String, bool)> = read.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?.is_dir()))).collect();
         entries.sort();
         let name = rel.rsplit('/').next().unwrap_or(rel);
-        let (mut owned, mut kind, mut why) = (owner.0.to_string(), owner.1, owner.2.to_string());
+        let (mut owned, mut kind, mut from, mut why) = (owner.0.to_string(), owner.1, owner.2, owner.3.to_string());
         let mut rooted = rooted;
         if entries.iter().any(|(n, _)| n == ".git") {
             let (k, w) = repository(dir, self.me);
-            (owned, kind, why, rooted) = (rel.to_string(), k, w, true);
-            self.add(&owned, kind, 0, &why);
+            (owned, kind, from, why, rooted) = (rel.to_string(), k, From::Repo, w, true);
+            self.add(&owned, kind, from, None, &why);
         } else if !rooted {
             if unpacked_release(name, &entries) {
-                (owned, kind, why, rooted) = (rel.to_string(), Kind::Download, format!("An unpacked download: get {name} again from its maker"), true);
+                (owned, kind, from, why, rooted) = (rel.to_string(), Kind::Download, From::Unpacked, format!("An unpacked download: get {name} again from its maker"), true);
             } else if depth > 1 && entries.iter().any(|(n, is_dir)| !is_dir && (MARKERS.contains(&n.to_ascii_lowercase().as_str()) || CODE.contains(&ext(n)))) {
-                (owned, kind, why, rooted) = (rel.to_string(), Kind::Project, "A project folder without git: it is only on this computer".into(), true);
+                (owned, kind, from, why, rooted) = (rel.to_string(), Kind::Project, From::Folder, "A project folder without git: it is only on this computer".into(), true);
             }
         }
         // folders beside repositories are projects too, even with no code in them
@@ -165,7 +223,7 @@ impl Walk<'_> {
             let path = dir.join(n);
             let child = format!("{rel}/{n}");
             let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-            if meta.is_symlink() || meta.dev() != self.dev || deny::private_place(&child) {
+            if meta.is_symlink() || meta.dev() != self.dev || self.skip(&child) {
                 continue;
             }
             if *is_dir {
@@ -173,14 +231,14 @@ impl Walk<'_> {
                     continue;
                 }
                 if projects && !path.join(".git").exists() {
-                    self.dir(&path, &child, (&child, Kind::Project, "A project folder without git: it is only on this computer"), true, depth + 1);
+                    self.dir(&path, &child, (&child, Kind::Project, From::Folder, "A project folder without git: it is only on this computer"), true, depth + 1);
                 } else {
-                    self.dir(&path, &child, (&owned, kind, &why), rooted, depth + 1);
+                    self.dir(&path, &child, (&owned, kind, from, &why), rooted, depth + 1);
                 }
             } else if let Some(what) = downloaded(n) {
-                self.add(&child, Kind::Download, meta.len(), &format!("Download the {what} {n} again"));
+                self.add(&child, Kind::Download, From::File(what), Some(&meta), &format!("Download the {what} {n} again"));
             } else if meta.is_file() {
-                self.add(&owned, kind, meta.len(), &why);
+                self.add(&owned, kind, from, Some(&meta), &why);
             }
         }
     }
@@ -188,38 +246,66 @@ impl Walk<'_> {
 
 /// Every group of the home folder, biggest first within each group.
 pub fn plan(home: &Path, me: Option<&str>) -> Result<Vec<Item>> {
+    Ok(plan_within(home, me, &|_| false, None)?.0)
+}
+
+/// `plan` that also keeps out of `private` places and stops at `deadline`; the second value says it could not finish.
+pub(crate) fn plan_within(home: &Path, me: Option<&str>, private: &dyn Fn(&str) -> bool, deadline: Option<Instant>) -> Result<(Vec<Item>, bool)> {
     let meta = fs::metadata(home).with_context(|| format!("cannot read {}", home.display()))?;
-    let mut w = Walk { home, dev: meta.dev(), me, items: BTreeMap::new() };
+    let mut w = Walk { home, dev: meta.dev(), me, private, deadline, partial: false, items: BTreeMap::new() };
     let mut top: Vec<PathBuf> = fs::read_dir(w.home)?.flatten().map(|e| e.path()).collect();
     top.sort();
     for path in top {
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-        if name.starts_with('.') || meta.is_symlink() || meta.dev() != w.dev || deny::private_place(&name) {
+        if name.starts_with('.') || meta.is_symlink() || meta.dev() != w.dev || w.skip(&name) {
             continue;
         }
         if let Some((_, how)) = STORES.iter().find(|(n, _)| *n == name) {
-            w.add(&name, Kind::Download, size(&path, w.dev), how);
+            let bytes = w.size(&path, &name, 0);
+            w.add(&name, Kind::Download, From::Store, None, how);
+            if let Some(e) = w.items.get_mut(&(name.clone(), Kind::Download)) {
+                e.bytes += bytes;
+            }
         } else if meta.is_dir() {
-            w.dir(&path, &name, (&name, Kind::Personal, "Your own files"), false, 1);
+            w.dir(&path, &name, (&name, Kind::Personal, From::Files, "Your own files"), false, 1);
         } else if meta.is_file() {
-            w.add(&name, Kind::Personal, meta.len(), "Your own file");
+            w.add(&name, Kind::Personal, From::Files, Some(&meta), "Your own file");
         }
     }
-    let mut out: Vec<Item> = w.items.into_iter().filter(|((_, k), (b, _))| *b > 0 || matches!(k, Kind::Project | Kind::Saved | Kind::Download)).map(|((path, kind), (bytes, why))| Item { path, kind, bytes, why }).collect();
+    let mut out: Vec<Item> = w
+        .items
+        .into_iter()
+        .filter(|((_, k), f)| f.bytes > 0 || matches!(k, Kind::Project | Kind::Saved | Kind::Download))
+        .map(|((path, kind), f)| Item { path, kind, bytes: f.bytes, why: f.why, from: f.from, changed: f.changed })
+        .collect();
     out.sort_by(|a, b| a.kind.cmp(&b.kind).then(b.bytes.cmp(&a.bytes)).then(a.path.cmp(&b.path)));
-    Ok(out)
+    Ok((out, w.partial))
 }
 
-fn size(dir: &Path, dev: u64) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(dir) else { return 0 };
-    if meta.is_symlink() || meta.dev() != dev {
-        return 0;
+impl Walk<'_> {
+    /// The size of a store's folder; a private place inside it (a browser's snap) is not opened.
+    fn size(&mut self, dir: &Path, rel: &str, depth: usize) -> u64 {
+        let Ok(meta) = fs::symlink_metadata(dir) else { return 0 };
+        if meta.is_symlink() || meta.dev() != self.dev {
+            return 0;
+        }
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        if depth > MAX_DEPTH || self.late() {
+            return 0;
+        }
+        let Ok(read) = fs::read_dir(dir) else { return 0 };
+        let mut sum = 0;
+        for e in read.flatten() {
+            let child = format!("{rel}/{}", e.file_name().to_string_lossy());
+            if !self.skip(&child) {
+                sum += self.size(&e.path(), &child, depth + 1);
+            }
+        }
+        sum
     }
-    if !meta.is_dir() {
-        return meta.len();
-    }
-    fs::read_dir(dir).map(|r| r.flatten().map(|e| size(&e.path(), dev)).sum()).unwrap_or(0)
 }
 
 /// One JSON line per item, then a summary with the total of each group.

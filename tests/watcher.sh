@@ -8,6 +8,8 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/repo"
 # the watcher politely skips a busy computer; a CI runner that has just finished a build can look busy, so the test says "now"
 export HOME="$T/home" XDG_RUNTIME_DIR="$T" HESTIA_NOW=1
+# the description of the computer: a stand-in drive, pressure and power, never the real ones
+mkdir -p "$T/drive/etc"; export HESTIA_ROOT_DIR="$T/drive" HESTIA_PSI_DIR="$T/psi" HESTIA_POWER_DIR="$T/power"
 git config --global user.email t@t.t; git config --global user.name t
 ls_bin="$here/target/release/lifestream"; [ -x "$ls_bin" ] || ls_bin="$here/target/debug/lifestream"
 [ -x "$ls_bin" ] || { echo "build lifestream first (cargo build)" >&2; exit 2; }
@@ -158,4 +160,31 @@ echo 'export PRIV=1' >> "$T/home/.bashrc"; HESTIA_NET_TIMEOUT=5 LIFESTREAM="$T/f
 grep -q '"slug":"someone/private-home"' "$pc" && grep -q '"private":true' "$pc" || fail "a verified private repository must be recorded: $(cat "$pc" 2>/dev/null)"
 rec true || fail "the watcher wrote private-check.json itself instead of through the engine's one writer"
 [ ! -e "$pc.tmp" ] || fail "a half-written private-check.json was left behind"
+
+# the description of the computer (lifestream describe): only in the home repository the setting names, at most once a day,
+# only on a quiet computer, as its own commit, and never a reason for the backup to fail
+git remote remove origin
+state="$T/home/.local/share/hestia"
+rm -f "$state/last-describe"
+run
+[ ! -e machines ] || ! ls machines/*/drive.md >/dev/null 2>&1 || fail "a repository that is not the home repository was described"
+mkdir -p "$T/home/.config/hestia"; echo "home=$T/repo" > "$T/home/.config/hestia/settings"
+mkdir -p "$T/psi"; echo "some avg10=90.00 avg60=0 avg300=0 total=0" > "$T/psi/cpu"
+run
+[ ! -e "$state/last-describe" ] || fail "a busy computer was described"
+rm -rf "$T/psi"
+run
+ls machines/*/README.md machines/*/drive.md machines/*/projects.md >/dev/null 2>&1 || fail "no description: $(cat "$state/watch.err")"
+grep -q "machine: description of this computer updated" <<<"$(git log --format=%s)" || fail "the description is not its own commit"
+[ -z "$(git status --short)" ] || fail "tree not clean after the description"
+grep -q '"result":"ok' "$state/watch.json" || fail "describing made the run fail: $(cat "$state/watch.json")"
+before=$(git rev-list --count HEAD); run
+[ "$(git rev-list --count HEAD)" = "$before" ] || fail "a second run the same day made a commit"
+rm -f "$state/last-describe"; run
+[ "$(git rev-list --count HEAD)" = "$before" ] || fail "an unchanged computer made a commit a day later: $(git log -1 --stat)"
+grep -q "$tok" <<<"$(cat machines/*/*.md)" && fail "a secret is in the description"
+# a description that cannot be made is said, and the backup is still made
+rm -f "$state/last-describe"; echo 'export AFTER=1' >> "$T/home/.bashrc"; HESTIA_ROOT_DIR="$T/no-such-drive" run
+grep -q "description of this computer was not refreshed" "$state/watch.json" || fail "a failed description is not reported: $(cat "$state/watch.json")"
+grep -q '"result":"ok' "$state/watch.json" || fail "a failed description failed the backup"
 echo "watcher ok"

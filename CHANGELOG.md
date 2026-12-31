@@ -4,6 +4,7 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+- **Your whole computer, described in your home repository** (`lifestream describe`): pages under `machines/<computer name>/` to browse on GitHub: hardware and system, the drive from `/`, installed software, Steam games, your home folder area by area, every project with its README title, last change, size, where it is saved and how to get it back, what can be downloaded again, and what was not looked into. Only names, sizes, dates and README titles; private places are never opened; files are never listed one by one. The watcher refreshes it at most once a day, when the computer is quiet, and an unchanged computer makes no commit. Set `HESTIA_DESCRIBE=0` to turn it off. No screen yet.
 - **Fewer false alarms when saving your projects:** ordinary source code is no longer taken for a secret, and a repository GitHub already has is not copied just because it was built.
 
 ### Added

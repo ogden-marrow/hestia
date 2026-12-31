@@ -132,7 +132,7 @@ impl Default for Budget {
 }
 
 /// Folders that are opened (their entries are the areas), besides the parents of private and listed paths.
-const CONTAINERS: &[&str] = &[".config", ".local", ".local/share", ".local/state", ".var", ".var/app", "snap", ".cargo"];
+pub(crate) const CONTAINERS: &[&str] = &[".config", ".local", ".local/share", ".local/state", ".var", ".var/app", "snap", ".cargo"];
 
 /// Large data by place (lower case): size only, never suggested.
 const BULK_PLACES: &[(&str, &str)] = &[
@@ -329,7 +329,7 @@ fn home_repo(w: &Where) -> Option<Repo> {
 }
 
 /// The person's own never-read paths (`manifest/rules.toml` of the home repository), relative to the home folder.
-fn own_private(w: &Where) -> Vec<String> {
+pub(crate) fn own_private(w: &Where) -> Vec<String> {
     let p = coverage::repo_of(w).join("manifest/rules.toml");
     if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file() && m.len() <= RULES_CAP) {
         return vec![];
@@ -531,7 +531,7 @@ fn names(dir: &Path) -> Option<Vec<String>> {
 }
 
 /// How much software is installed, counted from names only. None: that kind cannot be counted here.
-fn installed(c: &Computer) -> Installed {
+pub(crate) fn installed(c: &Computer) -> Installed {
     let count = |v: Vec<String>| v.len() as u64;
     let flatpaks: Vec<Vec<String>> = c.flatpak_dirs.iter().filter_map(|d| names(d)).collect();
     let apps: Vec<Vec<String>> = c.at.app_dirs.iter().filter_map(|d| names(d)).collect();
