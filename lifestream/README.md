@@ -27,14 +27,32 @@ It edits only stream records, never your files.
 Meaning search (phase 1b, needs Hestia's own on-device model runtime, see below):
 
 ```bash
-lifestream embed                       # embed names/tags of ~1.7k records (17 s, incremental)
+lifestream embed                       # embed names, tags and excerpts (incremental)
 lifestream ask dark souls save games   # ranked by meaning, not by words
 ```
 
-- Only **names, paths, kinds and tags** are embedded, never file contents, and only by a
-  model on this machine: any non-loopback host is refused. Derived files (thumbnails)
-  are skipped unless `--all`. Vectors live next to the stream
-  (`~/.local/share/lifestream/emb-*.f32`), not in git.
+- **Names, paths, kinds, tags and a short excerpt** of each file are embedded, only by a
+  model on this machine: any non-loopback host is refused (see "What the models see" below).
+  Derived files (thumbnails) are skipped unless `--all`. Only the vectors are kept, next to the
+  stream (`~/.local/share/lifestream/emb-*.f32`), not in git.
+
+- **What the models see** (`excerpt.rs`). `suggest` and `embed` show the models names and, for some files,
+  the first words inside them:
+  - *Which files:* text files (decided by their bytes, not their name), PDFs (first two pages, through the system's
+    `pdftotext`, package `poppler-utils`; without it PDFs go by name), and docx, xlsx, pptx, odt, ods and odp.
+    Images, audio and video go by name only.
+  - *How much:* at most 300 bytes a file, 8 files and 1800 bytes for one folder's question; only the first 16 KiB of
+    a text file is read. Text files over 100 MB and documents over 20 MB are skipped; `pdftotext` is stopped after 5 s.
+  - *Never opened:* private places (`deny.rs`), your `sensitive = true` folders (in the home repository's
+    `manifest/rules.toml`; if Hestia cannot read that list it opens nothing), hidden files and folders, `~/snap`,
+    names that look like keys or ways into accounts, links, files with more than one name, other filesystems.
+  - *Never shown:* anything from a file in which the secret scanner finds something, or that reads like a written-down
+    password or PIN. A filter, not a guarantee.
+  - *Where it goes:* to the loopback model server only (no redirects, no proxy), and not to hosted `cloud` models.
+    Excerpts are never written to git, the stream, a log or a cache; when a model was shown excerpts, its free-text
+    description is not saved either. The kind it answers must be one it was offered.
+  - A folder is asked about again when its files change. `read_contents=off` in `~/.config/hestia/settings` goes back
+    to names only.
 
 - **Hestia's own models** (#295). The engine talks to a private runtime on `http://127.0.0.1:11436`
   (the `hestia-models.socket` user unit starts it when needed and it stops when idle), with models in
@@ -98,7 +116,8 @@ extension, if it has one and, where the entry has `magic`, the file starts with 
 "file-type"`, tier `rule`, confidence 1.0, so it is filed like any rule's.
 
 **To the model.** `suggest` adds `file_types` to the JSON it sends about a folder: `ext`, `name`, `what` and `kind` (only
-when the kind is one the model may answer) for the extensions shown for that folder, and no others. A folder's cached
+when the kind is one the model may answer) for the extensions shown for that folder, and no others (and `excerpts`, see
+"What the models see"). A folder's cached
 suggestion is redone when its entries change.
 
 **`types list`** prints one JSON object per type, by extension, then `{"count":N,"event":"summary"}`:
@@ -482,7 +501,7 @@ A description of the whole computer, from `/` down, as markdown pages to browse 
 | `home.md`, `home/*.md` | your folders and, inside each, their folders: size, files, last change, what kinds, and whether it is safe elsewhere; hidden settings and app data by place |
 | `projects.md` | every repository and project folder: README title, last change, size, where it is saved, how to get it back (including its private `saved-*` repository from `files push`) |
 | `downloads.md` | what needs no backup, and how to get it back |
-| `not-looked-at.md` | private places (names only), folders only an administrator can read, and the other limits |
+| `not-looked-at.md` | private places (names only; inside caches and downloaded packages only a count per top folder), folders only an administrator can read, and the other limits |
 
 **Rules.** Only names, sizes, dates and a README's first heading; no other file of yours is opened (git is asked what it
 holds, and Hestia's own lists are read). Files are summarised, never listed one by one. Private places (`deny.rs` and your

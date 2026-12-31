@@ -170,9 +170,12 @@ lifestream brief                                   # the morning briefing
 
 ## Privacy
 
-Only names, paths, kinds and tags are embedded, never file contents, and only by a model on this
-machine: any non-loopback model host is refused. Paths you mark sensitive in your home repository's
-`manifest/rules.toml` are never read, moved or sent to any model. The clipboard history is **off until you
+The models on this machine are shown names, paths, kinds, tags and **short excerpts of what is inside your files**
+(a few hundred characters from text files, PDFs and office documents), so they can file them by what they say. Excerpts
+go only to a model on this machine (any non-loopback model host is refused, and so are hosted "cloud" models) and are
+never written to disk or to a log. Files in private places, hidden files, key-like names, links and anything the secret
+scanner trips on are not opened or not shown. `read_contents=off` in `~/.config/hestia/settings` turns it off. Paths you
+mark sensitive in your home repository's `manifest/rules.toml` are never read, moved or sent to any model. The clipboard history is **off until you
 turn it on**. It is text only, kept in a file only you can read, skips password managers and anything that looks
 like a key, token or one-time code (a filter, not a guarantee: do not rely on it for secrets), drops old entries on
 a timer, and is deleted when you turn it off.
