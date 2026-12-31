@@ -49,6 +49,20 @@ const DOWNLOADED: &[(&str, &str)] = &[
 const MARKERS: &[&str] = &["cargo.toml", "package.json", "pyproject.toml", "go.mod", "makefile", "cmakelists.txt", "modelfile"];
 const CODE: &[&str] = &["py", "rs", "sh", "c", "cpp", "js", "ts", "go", "kicad_pro", "scad"];
 const MAX_DEPTH: usize = 32;
+/// A folder holding one of these was made by a build tool.
+const BUILD_MARKS: &[&str] = &["CMakeCache.txt", "build.ninja", ".ninja_log", "CACHEDIR.TAG"];
+
+/// Made again by building: by its name, or by what the build tool left in it.
+pub(crate) fn build_output(dir: &Path) -> bool {
+    BUILD_MARKS.iter().any(|m| dir.join(m).is_file())
+}
+
+/// A line of `git status` that is only a tool's own scratch, not work of yours.
+fn scratch(dir: &Path, line: &str) -> bool {
+    let Some(path) = line.strip_prefix("?? ") else { return false };
+    let path = path.trim_matches('"');
+    path == ".claude/" || path.starts_with(".claude/") || path.ends_with(".lck") || (path.ends_with('/') && build_output(&dir.join(path)))
+}
 
 fn ext(name: &str) -> &str {
     if name.to_ascii_lowercase().ends_with(".img.xz") { "img.xz" } else { name.rsplit_once('.').map(|(_, e)| e).unwrap_or("") }
@@ -87,7 +101,7 @@ fn repository(dir: &Path, me: Option<&str>) -> (Kind, String) {
         let first = git(dir, &["remote"])?.lines().next()?.to_string();
         git(dir, &["remote", "get-url", &first])
     });
-    let changed = git(dir, &["status", "--porcelain"]).map(|s| s.lines().count());
+    let changed = git(dir, &["status", "--porcelain"]).map(|s| s.lines().filter(|l| !scratch(dir, l)).count());
     let unsent = git(dir, &["rev-list", "--count", "--branches", "--not", "--remotes"]).and_then(|s| s.parse::<usize>().ok());
     let stashed = git(dir, &["stash", "list"]).map(|s| s.lines().count()).unwrap_or(0);
     // a linked worktree shares its branches and stashes with the main folder, which reports them
@@ -155,7 +169,7 @@ impl Walk<'_> {
                 continue;
             }
             if *is_dir {
-                if n == ".git" || n == ".claude" || REBUILT.contains(&n.as_str()) {
+                if n == ".git" || n == ".claude" || REBUILT.contains(&n.as_str()) || build_output(&path) {
                     continue;
                 }
                 if projects && !path.join(".git").exists() {
@@ -267,6 +281,11 @@ mod tests {
         pushed(&t.join("code/dirty"), "https://github.com/me/dirty.git");
         put(&t, "code/dirty/new.txt", 4);
         put(&t, "code/renders/view.png", 6);
+        // a clone of someone else's code that was only built, and one of your own with only a tool's folder, hold no work
+        pushed(&t.join("code/built"), "https://github.com/them/built.git");
+        put(&t, "code/built/b/CMakeCache.txt", 3);
+        pushed(&t.join("code/tooled"), "https://github.com/me/tooled.git");
+        put(&t, "code/tooled/.claude/launch.json", 3);
         let items = plan(&t, Some("me")).unwrap();
         let got = |path: &str| items.iter().find(|i| i.path == path).map(|i| (i.kind, i.bytes));
         assert_eq!(got("Pictures"), Some((Kind::Personal, 10)));
@@ -280,6 +299,8 @@ mod tests {
         assert_eq!(got("code/dirty").map(|g| g.0), Some(Kind::Project));
         let theirs = items.iter().find(|i| i.path == "code/theirs").unwrap();
         assert_eq!((theirs.kind, theirs.why.as_str()), (Kind::Download, "git clone https://github.com/them/theirs.git"));
+        assert_eq!(got("code/built").map(|g| g.0), Some(Kind::Download));
+        assert_eq!(got("code/tooled").map(|g| g.0), Some(Kind::Saved));
         assert!(items.iter().all(|i| !i.path.contains(".ssh")));
         fs::remove_dir_all(&t).unwrap();
     }

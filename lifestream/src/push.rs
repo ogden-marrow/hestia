@@ -213,7 +213,7 @@ struct Work<'a> {
     rel: &'a str,
     no_workflows: bool,
     /// contents already looked at and found fine (object, read as .jsonl): not read a second time
-    fine: RefCell<HashSet<(String, bool)>>,
+    fine: RefCell<HashSet<(String, bool, bool)>>,
 }
 
 // ---- what must never be sent -------------------------------------------------------------------------------------
@@ -258,7 +258,9 @@ impl Work<'_> {
         }
         let parts: Vec<&str> = inner.split('/').collect();
         // a private folder counts wherever it sits in the project, not only at the top of the home folder
-        if deny::private_place(&full) || (0..parts.len()).any(|i| deny::kind_of(&parts[i..].join("/")).is_some()) {
+        // a source file may be named for what it handles (`tokenizer.rs`): for code only the private folders count, and its contents are read
+        let private = if secrets::is_code(inner) { deny::kind_of(&full).is_some() } else { deny::private_place(&full) };
+        if private || (0..parts.len()).any(|i| deny::kind_of(&parts[i..].join("/")).is_some()) {
             return Some(PRIVATE);
         }
         // names are sent too
@@ -354,7 +356,9 @@ impl Work<'_> {
         let objects: Vec<String> = String::from_utf8_lossy(&run(c, input.as_bytes())?).lines().filter_map(|l| l.split(' ').next().map(str::to_string)).collect();
 
         let jsonl = |sha: &str| paths.get(sha).is_some_and(|p| p.iter().any(|p| p.to_lowercase().ends_with(".jsonl")));
-        let objects: Vec<String> = objects.into_iter().filter(|sha| !self.fine.borrow().contains(&(sha.clone(), jsonl(sha)))).collect();
+        // read as source code only when every name it goes by is one
+        let code = |sha: &str| paths.get(sha).is_some_and(|p| p.iter().all(|p| secrets::is_code(p)));
+        let objects: Vec<String> = objects.into_iter().filter(|sha| !self.fine.borrow().contains(&(sha.clone(), jsonl(sha), code(sha)))).collect();
 
         let mut c = self.ours();
         let mut child = c.args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
@@ -378,7 +382,8 @@ impl Work<'_> {
             read.read_exact(&mut [0])?;
             match kind {
                 "blob" if size <= MAX_FILE => {
-                    if let Some(f) = secrets::scan(&data).first() {
+                    let name = paths.get(sha).and_then(|p| p.iter().find(|p| secrets::is_code(p) == code(sha))).map_or("", String::as_str);
+                    if let Some(f) = secrets::scan_file(name, &data).first() {
                         found.flag(sha, format!("{SECRET} ({})", f.rule), &paths);
                     } else if transcript_content(jsonl(sha), &data) {
                         found.flag(sha, TRANSCRIPT.into(), &paths);
@@ -389,7 +394,7 @@ impl Work<'_> {
             }
             let bad = found.blobs.contains(sha) || (matches!(kind, "commit" | "tag") && found.message);
             if !bad {
-                self.fine.borrow_mut().insert((sha.to_string(), jsonl(sha)));
+                self.fine.borrow_mut().insert((sha.to_string(), jsonl(sha), code(sha)));
             }
         }
         let _ = feed.join();
@@ -546,7 +551,8 @@ fn working_tree(w: &Work, dev: u64, left: &mut BTreeMap<String, String>) -> Resu
         }
         let name = shown.rsplit('/').next().unwrap_or(&shown);
         if !tracked {
-            if shown.split('/').any(|c| c == ".claude" || files::REBUILT.contains(&c)) {
+            let built = full.ancestors().skip(1).take_while(|d| *d != w.dir).any(files::build_output);
+            if built || shown.split('/').any(|c| c == ".claude" || files::REBUILT.contains(&c)) {
                 continue;
             }
             if files::downloaded(name).is_some() {
