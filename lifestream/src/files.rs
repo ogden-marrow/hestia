@@ -73,7 +73,7 @@ const STEAM_PARTS: &[&str] = &["common", "downloading", "shadercache", "temp", "
 const SNAP: &str = "Data your snap apps saved: installing the apps again does not bring it back";
 const DOWNLOADED: &[(&str, &str)] = &[
     ("iso", "disc image"), ("img", "disk image"), ("img.xz", "disk image"), ("deb", "installer"), ("rpm", "installer"), ("appimage", "application"),
-    ("msi", "installer"), ("gguf", "AI model"), ("safetensors", "AI model"),
+    ("msi", "installer"), ("msix", "installer"), ("dmg", "installer"), ("flatpak", "application"), ("gguf", "AI model"), ("safetensors", "AI model"),
 ];
 const MARKERS: &[&str] = &["cargo.toml", "package.json", "pyproject.toml", "go.mod", "makefile", "cmakelists.txt", "modelfile"];
 const CODE: &[&str] = &["py", "rs", "sh", "c", "cpp", "js", "ts", "go", "kicad_pro", "scad"];
@@ -99,6 +99,11 @@ fn ext(name: &str) -> &str {
 
 pub(crate) fn downloaded(name: &str) -> Option<&'static str> {
     let e = ext(name).to_ascii_lowercase();
+    // a Windows program named as what installs one
+    let lower = name.to_ascii_lowercase();
+    if e == "exe" && (lower.contains("setup") || lower.contains("install")) {
+        return Some("installer");
+    }
     DOWNLOADED.iter().find(|(x, _)| *x == e).map(|(_, what)| *what)
 }
 
@@ -138,7 +143,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// An address on another computer: a remote that is a folder here is lost with this drive.
-fn elsewhere(url: &str) -> bool {
+pub(crate) fn elsewhere(url: &str) -> bool {
     match url.split_once("://") {
         Some((scheme, _)) => scheme != "file",
         // `user@host:path`
@@ -222,7 +227,9 @@ impl Walk<'_> {
     }
 
     fn skip(&self, rel: &str) -> bool {
-        deny::private_place(rel) || (self.private)(rel)
+        // saving keeps private-looking things too, encrypted: only what is never sent is kept out
+        let denied = if self.collect.is_some() { crate::worth::never(rel, &[]).is_some() } else { deny::private_place(rel) };
+        denied || (self.private)(rel)
     }
 
     fn late(&mut self) -> bool {
@@ -317,6 +324,15 @@ pub(crate) fn home_repo(home: &Path) -> PathBuf {
 /// What the person marked private in the home repository's rules, relative to the home folder. Rules that are there but
 /// cannot be read are an error: guessing that nothing is private would send what they said to keep.
 pub(crate) fn own_rules(home: &Path) -> Result<Vec<String>> {
+    rule_paths(home, crate::sensitive_paths)
+}
+
+/// What the person said `files save` must keep though it looks like it can be got again (`keep = true`).
+pub(crate) fn keep_rules(home: &Path) -> Result<Vec<String>> {
+    rule_paths(home, |file, real| crate::flagged_paths(file, real, "keep"))
+}
+
+fn rule_paths(home: &Path, read: impl Fn(&Path, &Path) -> Result<Vec<PathBuf>>) -> Result<Vec<String>> {
     let file = home_repo(home).join("manifest/rules.toml");
     let damaged = || format!("{} could not be read, so what you marked private is unknown", file.display());
     match fs::metadata(&file) {
@@ -326,7 +342,7 @@ pub(crate) fn own_rules(home: &Path) -> Result<Vec<String>> {
     }
     let real = fs::canonicalize(home).with_context(|| format!("cannot read {}", home.display()))?;
     let mut out = Vec::new();
-    for path in crate::sensitive_paths(&file, &real).with_context(damaged)? {
+    for path in read(&file, &real).with_context(damaged)? {
         let Some(rel) = path.strip_prefix(&real).ok().or_else(|| path.strip_prefix(home).ok()).and_then(Path::to_str) else { continue };
         let rel = rel.strip_prefix("~/").unwrap_or(rel).split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/");
         if !rel.is_empty() {
@@ -399,7 +415,8 @@ fn walk(home: &Path, me: Option<&str>, private: &dyn Fn(&str) -> bool, deadline:
             }
             continue;
         }
-        if let Some((_, how)) = STORES.iter().find(|(n, _)| *n == name) {
+        // saving walks a game library too: saved games lie in it
+        if let Some((_, how)) = STORES.iter().find(|(n, _)| *n == name && !collect) {
             let bytes = w.size(&path, &name, 0);
             w.add(&name, Kind::Download, From::Store, None, how);
             if let Some(e) = w.items.get_mut(&(name.clone(), Kind::Download)) {

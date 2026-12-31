@@ -1,15 +1,20 @@
 //! `lifestream files restore` and `verify`: what `files save` sent (#362, slice 3), brought back or checked.
 //!
 //! Rules enforced here:
-//!  * Nothing is ever overwritten: a file that is already there is left as it is, and no link is written through.
+//!  * Nothing of the person's is ever overwritten: a file that is already there is left as it is, and no link is written
+//!    through. (Inside a repository this very run cloned, the saved changes replace what the clone brought.)
 //!  * The list of saved files comes from GitHub and is not trusted: only plain paths under the destination, none in a
 //!    hidden folder of it (where programs start things by themselves) or in a private place.
 //!  * A file is put in place only when its bytes match what was recorded.
+//!  * AI chat transcripts go into a folder of their own, never back into the folders they came from.
+//!  * The passphrase is asked only when something encrypted is needed, and before anything is written.
 
 use crate::auth::{emit, whoami};
+use crate::passphrase;
 use crate::save::Ctx;
-use crate::vault::{self, hex, http, sha256, FileEntry, HistoryEntry, Hub, Index, Key, Part, Repo};
-use crate::{files, push};
+use crate::vault::{self, hex, http, sha256, FileEntry, HistoryEntry, Hub, Index, Key, Part, Repo, KEY_FILE};
+use crate::{files, worth};
+use age::secrecy::ExposeSecret;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -59,26 +64,47 @@ fn open<'a>(c: &'a Ctx, home: &Path) -> Result<Saved<'a>> {
     Ok(Saved { hub, repo, indexes })
 }
 
-fn key(c: &Ctx, given: Option<&str>, recipient: &str) -> Result<Key> {
-    let text = match given {
-        Some(k) => k.to_string(),
-        None => c.key.get().ok().flatten().context("the recovery key is not in the keyring; give it with `lifestream files key use`")?,
-    };
-    let key = Key::parse(&text)?;
-    if key.recipient() != recipient {
-        bail!("that recovery key is not the one these files are locked with");
+/// The recovery key, opened with the passphrase. Three tries.
+fn unlock(out: &mut dyn Write, c: &Ctx, s: &Saved, recipient: &str) -> Result<Key> {
+    let locked = s.repo.committed(KEY_FILE)?.with_context(|| format!("the home repository has no recovery key ({KEY_FILE})"))?;
+    for attempt in 1..=3 {
+        let typed = c.ask.ask("Passphrase for your saved files: ")?;
+        if let Some(text) = passphrase::unlock(&locked, &typed)? {
+            let key = Key::parse(text.expose_secret())?;
+            if key.recipient() != recipient {
+                bail!("the recovery key in the repository is not the one these files are locked with");
+            }
+            return Ok(key);
+        }
+        if attempt < 3 {
+            emit(out, json!({"event": "wrong_passphrase", "message": "That is not the passphrase. Try again."}));
+        }
     }
-    Ok(key)
+    bail!("that is not the passphrase")
 }
 
-/// A path the list may name: plain parts, nothing hidden at the top, nothing private.
-fn safe(rel: &str) -> bool {
+/// Plain parts, no repository's own folder, nothing that is never saved.
+fn plain_path(rel: &str) -> bool {
     let parts: Vec<Component> = Path::new(rel).components().collect();
     !parts.is_empty()
         && parts.iter().all(|c| matches!(c, Component::Normal(n) if !n.eq_ignore_ascii_case(".git")))
-        && !rel.starts_with('.')
         && !rel.starts_with('/')
-        && push::never(rel, &[]).is_none()
+        && worth::never(rel, &[]).is_none()
+}
+
+/// A path the list may name: plain, and nothing hidden at the top (where programs start things by themselves).
+fn safe(rel: &str) -> bool {
+    plain_path(rel) && !rel.starts_with('.')
+}
+
+/// Where a saved file goes, under the destination. None: the list names something it may not.
+fn destination(f: &FileEntry) -> Option<String> {
+    if !f.chat {
+        return safe(&f.path).then(|| f.path.clone());
+    }
+    // a chat keeps the names of its folders, without the dots that would hide them
+    let shown: Vec<&str> = f.path.split('/').map(|p| p.trim_start_matches('.')).map(|p| if p.is_empty() { "_" } else { p }).collect();
+    plain_path(&f.path).then(|| format!("{}/{}", worth::CHATS_DIR, shown.join("/")))
 }
 
 fn within(rel: &str, only: &Option<String>) -> bool {
@@ -126,13 +152,19 @@ fn part_file(to: &Path, rel: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Give the finished file its name, only if nothing has it. The temporary name goes either way.
-fn place(part: &Path, to: &Path, rel: &str, f: &FileEntry) -> Result<bool> {
+/// Give the finished file its name, only if nothing has it (or `replace`: it is a repository this run cloned). The
+/// temporary name goes either way.
+fn place(part: &Path, to: &Path, rel: &str, f: &FileEntry, replace: bool) -> Result<bool> {
     fs::set_permissions(part, fs::Permissions::from_mode(if f.exec { 0o755 } else { 0o644 }))?;
     if let Ok(nanos) = u64::try_from(f.mtime) {
         fs::File::options().write(true).open(part)?.set_modified(UNIX_EPOCH + Duration::from_nanos(nanos))?;
     }
     let target = to.join(rel);
+    if replace {
+        // renaming takes the place of a link, never writes through it
+        fs::rename(part, &target)?;
+        return Ok(true);
+    }
     let done = match fs::hard_link(part, &target) {
         Ok(()) => true,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
@@ -290,6 +322,93 @@ fn history(to: &Path, h: &HistoryEntry, bundle: &Path) -> Result<String> {
     })
 }
 
+/// Nothing is there, or only an empty folder.
+fn vacant(to: &Path, rel: &str) -> bool {
+    !taken(to, rel) || fs::symlink_metadata(to.join(rel)).is_ok_and(|m| m.is_dir()) && fs::read_dir(to.join(rel)).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// git for cloning `url` again, set up as the person has it (so large files tracked with LFS come too), and for GitHub
+/// with the sign-in from the keyring.
+fn cloning(c: &Ctx, url: &str) -> Result<(std::process::Command, String)> {
+    let base = format!("{}/", c.git_base);
+    let github = ["https://github.com/", "git@github.com:", "ssh://git@github.com/", base.as_str()].iter().find_map(|p| url.strip_prefix(p));
+    let mut git = std::process::Command::new("git");
+    git.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]).env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(path) = github {
+        let exe = c.exe.to_string_lossy();
+        if exe.contains('\'') {
+            bail!("the Hestia program path has a quote in it");
+        }
+        git.args(["-c", "credential.helper=", "-c"]).arg(format!("credential.helper=!'{exe}' auth git-credential"));
+        return Ok((git, format!("{}/{path}", c.git_base)));
+    }
+    if !["https://", "ssh://", "git@"].iter().any(|p| url.starts_with(p)) {
+        bail!("its address is not one that is cloned from");
+    }
+    Ok((git, url.to_string()))
+}
+
+/// Clone the repository again into `dir`, bring back the unsent commits and check out what was checked out. What could
+/// not be done exactly is returned in words.
+fn rebuild(c: &Ctx, dir: &Path, h: &HistoryEntry, bundle: Option<&Path>) -> Result<Option<String>> {
+    let url = h.clone.as_deref().context("it has no address")?;
+    let (mut git, from) = cloning(c, url)?;
+    git.args(["clone", "--quiet", "--no-checkout", "--template=", "--"]).arg(&from).arg(dir);
+    vault::run(git, b"").with_context(|| format!("{url} could not be cloned"))?;
+    let repo = Repo(dir.to_path_buf());
+    repo.text(&["remote", "set-url", "origin", url])?;
+    let mut left = None;
+    if let Some(b) = bundle {
+        let b = b.to_str().context("the temporary folder's name is not text")?;
+        if repo.text(&["fetch", "-q", "--update-head-ok", "--no-tags", b, "+refs/*:refs/*"]).is_err() {
+            left = Some("its unsent commits do not fit what the remote has now");
+        }
+    }
+    let commit = h.commit.as_deref().filter(|c| c.len() >= 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+    let branch = h.head.as_deref().filter(|b| !b.starts_with('-') && !b.contains(".."));
+    let out = match (commit, branch) {
+        (Some(commit), Some(branch)) => repo.text(&["checkout", "-q", "-f", "-B", branch, commit]),
+        (Some(commit), None) => repo.text(&["checkout", "-q", "-f", "--detach", commit]),
+        (None, _) => repo.text(&["checkout", "-q", "-f"]),
+    };
+    if out.is_err() {
+        repo.text(&["checkout", "-q", "-f"])?;
+        left = Some("the commit it was on is no longer there, so it has the remote's default branch");
+    } else if let (Some(commit), Some(_)) = (commit, branch) {
+        // the name it was carried under, when the branch now holds it
+        let _ = repo.text(&["update-ref", "-d", &format!("refs/heads/hestia-saved/head-{}", &commit[..12])]);
+    }
+    Ok(left.map(str::to_string))
+}
+
+/// Does the repository at `dir` already hold the saved commit and everything the bundle carries?
+fn holds(dir: &Path, h: &HistoryEntry, bundle: Option<&Path>) -> bool {
+    if !dir.join(".git").exists() {
+        return false;
+    }
+    let repo = Repo(dir.to_path_buf());
+    let has = |sha: &str| repo.text(&["cat-file", "-e", &format!("{sha}^{{object}}")]).is_ok();
+    let carried = bundle.and_then(|b| b.to_str()).map(|b| repo.text(&["bundle", "list-heads", b]));
+    h.commit.as_deref().is_none_or(&has)
+        && match carried {
+            None => true,
+            Some(Ok(list)) => list.lines().filter(|l| !l.contains("refs/heads/hestia-saved/head-")).filter_map(|l| l.split(' ').next()).all(has),
+            Some(Err(_)) => false,
+        }
+}
+
+/// Files that were deleted and not committed go again from a fresh clone.
+fn delete(dir: &Path, h: &HistoryEntry) {
+    for rel in h.deleted.iter().filter(|r| plain_path(r)) {
+        let at = dir.join(rel);
+        // only when every folder on the way is a real one
+        let straight = at.parent().and_then(|p| fs::canonicalize(p).ok()).as_deref() == at.parent();
+        if straight && fs::symlink_metadata(&at).is_ok_and(|m| !m.is_dir()) {
+            let _ = fs::remove_file(&at);
+        }
+    }
+}
+
 /// The computer whose files are meant.
 fn choose<'a>(s: &'a Saved, from: Option<&str>, this: &str) -> Result<&'a Index> {
     let names: Vec<&str> = s.indexes.keys().map(String::as_str).collect();
@@ -302,9 +421,17 @@ fn choose<'a>(s: &'a Saved, from: Option<&str>, this: &str) -> Result<&'a Index>
     s.indexes.get(name).with_context(|| format!("nothing was saved from a computer called {name} (there is: {})", names.join(", ")))
 }
 
-/// Bring back what was saved. A dry run unless `yes`. `given` is a recovery key to use instead of the keyring's.
-pub fn restore(out: &mut dyn Write, c: &Ctx, home: &Path, o: &Options, given: Option<&str>) -> bool {
-    match restore_all(out, c, home, o, given) {
+/// One saved file and where it goes.
+struct Wanted<'a> {
+    f: &'a FileEntry,
+    dest: String,
+    /// inside a repository this run cloned
+    replace: bool,
+}
+
+/// Bring back what was saved. A dry run unless `yes`.
+pub fn restore(out: &mut dyn Write, c: &Ctx, home: &Path, o: &Options) -> bool {
+    match restore_all(out, c, home, o) {
         Ok(ok) => ok,
         Err(e) => {
             emit(out, json!({"event": "failed", "message": format!("Nothing more was restored: {e:#}.").replace(c.token, "***")}));
@@ -313,128 +440,216 @@ pub fn restore(out: &mut dyn Write, c: &Ctx, home: &Path, o: &Options, given: Op
     }
 }
 
-fn restore_all(out: &mut dyn Write, c: &Ctx, home: &Path, o: &Options, given: Option<&str>) -> Result<bool> {
+fn restore_all(out: &mut dyn Write, c: &Ctx, home: &Path, o: &Options) -> Result<bool> {
     let s = open(c, home)?;
     let index = choose(&s, o.from.as_deref(), c.machine)?;
-    let mut to = o.to.clone();
-    if o.yes {
-        fs::create_dir_all(&to)?;
-        to = fs::canonicalize(&to)?;
-    }
+    let mut to = fs::canonicalize(&o.to).unwrap_or_else(|_| o.to.clone());
+    let histories: Vec<&HistoryEntry> = index.history.values().filter(|h| within(&h.path, &o.only) && safe(&h.path) && !(o.skip_deleted && h.gone.is_some())).collect();
+    // parents come before what is inside them
+    let cloned: BTreeMap<&str, &HistoryEntry> = histories.iter().filter(|h| h.clone.is_some()).map(|h| (h.path.as_str(), *h)).collect();
     let (mut there, mut deleted, mut refused) = (0u64, 0u64, 0u64);
-    let mut wanted: Vec<&FileEntry> = Vec::new();
+    let mut wanted: Vec<Wanted> = Vec::new();
+    let mut changes: BTreeMap<&str, Vec<&FileEntry>> = BTreeMap::new();
     for f in index.files.values().filter(|f| within(&f.path, &o.only)) {
         if o.skip_deleted && f.gone.is_some() {
             deleted += 1;
-        } else if !safe(&f.path) {
+            continue;
+        }
+        let Some(dest) = destination(f) else {
             refused += 1;
-        } else if taken(&to, &f.path) {
-            there += 1;
-        } else {
-            wanted.push(f);
+            continue;
+        };
+        let inside = f.repo.as_deref().filter(|r| !f.chat && f.path.strip_prefix(r).is_some_and(|x| x.starts_with('/')));
+        match inside.and_then(|r| cloned.get_key_value(r)) {
+            Some((root, _)) => changes.entry(root).or_default().push(f),
+            None if taken(&to, &dest) => there += 1,
+            None => wanted.push(Wanted { f, dest, replace: false }),
         }
     }
-    let histories: Vec<&HistoryEntry> = index.history.values().filter(|h| within(&h.path, &o.only) && safe(&h.path) && !(o.skip_deleted && h.gone.is_some())).collect();
-    let bytes: u64 = wanted.iter().map(|f| f.size).sum();
+    let all = || wanted.iter().map(|w| w.f).chain(changes.values().flatten().copied());
+    let count = all().count();
+    let bytes: u64 = all().map(|f| f.size).sum();
+    let chats = all().filter(|f| f.chat).count();
     if !o.yes {
+        for h in cloned.values() {
+            let message = match vacant(&to, &h.path) {
+                true => format!("{} would be cloned from {} and its saved changes put back.", h.path, h.clone.as_deref().unwrap_or_default()),
+                false => format!("{} is already there: it would be left as it is, and saved changes it does not have put beside it.", h.path),
+            };
+            emit(out, json!({"event": "would_clone", "path": h.path, "from": h.clone, "message": message}));
+        }
         for (path, how) in index.again.iter().filter(|(p, _)| within(p, &o.only)).take(200) {
             emit(out, json!({"event": "again", "path": path, "how": how}));
         }
-        emit(out, json!({"event": "summary", "dry_run": true, "files": wanted.len(), "bytes": bytes, "already_there": there, "histories": histories.len(), "deleted_left_out": deleted, "refused": refused,
-            "message": format!("{} files would be restored into {}; nothing was written. Run again with --yes.", wanted.len(), to.display())}));
+        emit(out, json!({"event": "summary", "dry_run": true, "files": count, "bytes": bytes, "chats": chats, "already_there": there, "histories": histories.len(), "deleted_left_out": deleted, "refused": refused,
+            "message": format!("{count} files would be restored into {}; nothing was written. Run again with --yes.", to.display())}));
         return Ok(true);
     }
+    // the passphrase comes first: without it nothing is written at all
+    let needs_key = all().any(|f| !f.parts.is_empty()) || histories.iter().any(|h| !h.parts.is_empty());
+    let k = if needs_key { Some(unlock(out, c, &s, &index.recipient)?) } else { None };
+    fs::create_dir_all(&to)?;
+    to = fs::canonicalize(&to)?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(c.data)?;
     let work = c.data.join(format!("files-restore-{}", vault::random_name()?));
     fs::DirBuilder::new().mode(0o700).create(&work)?;
-    let needs_key = wanted.iter().any(|f| !f.parts.is_empty()) || !histories.is_empty();
     let done = (|| -> Result<bool> {
-        let k = if needs_key { Some(key(c, given, &index.recipient)?) } else { None };
         let (mut restored, mut failed) = (0u64, 0u64);
         let mut fail = |out: &mut dyn Write, path: &str, why: &str| {
             failed += 1;
             emit(out, json!({"event": "failed", "path": path, "message": format!("{path} was not restored: {why}.")}));
         };
-        let mut finish = |out: &mut dyn Write, f: &FileEntry, part: &Path| -> Option<String> {
-            if vault::file_sha256(part).ok().as_deref() != Some(f.sha256.as_str()) {
+        // the bundle of one history, downloaded, opened and checked
+        let bundle_of = |out: &mut dyn Write, h: &HistoryEntry, name: &str| -> Result<Option<PathBuf>> {
+            let Some(k) = k.as_ref().filter(|_| !h.parts.is_empty()) else { return Ok(None) };
+            let bundle = work.join(name);
+            fs::File::create(&bundle)?;
+            if let Some(why) = assemble(&s, index, k, &work, &[h.parts.as_slice()], std::slice::from_ref(&bundle), out).pop().flatten() {
+                bail!(why);
+            }
+            if vault::file_sha256(&bundle)? != h.sha256 {
+                bail!("what came back is not what was saved");
+            }
+            Ok(Some(bundle))
+        };
+
+        // repositories are cloned first, so their changes have somewhere to go
+        for (n, (root, h)) in cloned.iter().enumerate() {
+            let bundle = match bundle_of(out, h, &format!("{n}.bundle")) {
+                Ok(b) => b,
+                Err(e) => {
+                    fail(out, root, &format!("its unsent commits: {e:#}"));
+                    None
+                }
+            };
+            let files = changes.remove(root).unwrap_or_default();
+            let dir = to.join(root);
+            if vacant(&to, root) {
+                let back = folder_of(&to, &format!("{root}/x")).and_then(|_| rebuild(c, &dir, h, bundle.as_deref()));
+                match back {
+                    Ok(left) => {
+                        delete(&dir, h);
+                        wanted.extend(files.iter().filter_map(|f| Some(Wanted { f, dest: destination(f)?, replace: true })));
+                        match left {
+                            None => emit(out, json!({"event": "history", "path": root, "message": format!("{root} was cloned again, with what had not been sent.")})),
+                            Some(why) => {
+                                if let Some(b) = &bundle {
+                                    let kept = format!("{root}.unsent.bundle");
+                                    if !taken(&to, &kept) {
+                                        fs::copy(b, to.join(&kept))?;
+                                    }
+                                }
+                                fail(out, root, &format!("{why}; what was saved of it is in {root}.unsent.bundle beside it"));
+                            }
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_dir(&dir); // only what a clone that failed left empty
+                        fail(out, root, &format!("{e:#}; its saved changes are in {root}.saved-changes"));
+                    }
+                }
+            }
+            // there already (or not clonable): nothing in it is touched
+            let matches = |f: &FileEntry| destination(f).is_some_and(|d| vault::file_sha256(&to.join(d)).is_ok_and(|x| x == f.sha256));
+            let differing: Vec<&FileEntry> = files.iter().copied().filter(|f| !matches(f)).collect();
+            there += (files.len() - differing.len()) as u64;
+            let complete = holds(&dir, h, bundle.as_deref());
+            if differing.is_empty() && complete && h.deleted.iter().all(|d| !dir.join(d).exists()) {
+                emit(out, json!({"event": "history", "path": root, "message": format!("{root} is already there with everything that was saved of it.")}));
+                continue;
+            }
+            for f in differing {
+                let dest = format!("{root}.saved-changes{}", &f.path[root.len()..]);
+                match taken(&to, &dest) {
+                    true => there += 1,
+                    false => wanted.push(Wanted { f, dest, replace: false }),
+                }
+            }
+            let kept = format!("{root}.unsent.bundle");
+            if let Some(b) = bundle.as_deref().filter(|_| !complete && !taken(&to, &kept)) {
+                folder_of(&to, &kept)?;
+                fs::copy(b, to.join(&kept))?;
+            }
+            let gone = if h.deleted.is_empty() { String::new() } else { format!(" Deleted when it was saved: {}.", h.deleted.join(", ")) };
+            emit(out, json!({"event": "history", "path": root, "message": format!("{root} was left as it is. Saved changes it does not have are in {root}.saved-changes, and unsent commits in {kept}.{gone}")}));
+        }
+
+        let mut finish = |out: &mut dyn Write, w: &Wanted, part: &Path| -> Option<String> {
+            if vault::file_sha256(part).ok().as_deref() != Some(w.f.sha256.as_str()) {
                 let _ = fs::remove_file(part);
                 return Some("what came back is not what was saved".into());
             }
-            match place(part, &to, &f.path, f) {
+            match place(part, &to, &w.dest, w.f, w.replace) {
                 Ok(true) => restored += 1,
-                Ok(false) => emit(out, json!({"event": "kept", "path": f.path, "message": format!("{} is already there and was left as it is.", f.path)})),
+                Ok(false) => emit(out, json!({"event": "kept", "path": w.dest, "message": format!("{} is already there and was left as it is.", w.dest)})),
                 Err(e) => return Some(format!("{e:#}")),
             }
             None
         };
 
         // the plain files come straight from the repository
-        for f in wanted.iter().filter(|f| f.parts.is_empty()) {
+        for w in wanted.iter().filter(|w| w.f.parts.is_empty()) {
             let made = (|| -> Result<PathBuf> {
-                let data = plain_bytes(&s, f)?;
-                if sha256(&data) != f.sha256 {
+                let data = plain_bytes(&s, w.f)?;
+                if sha256(&data) != w.f.sha256 {
                     bail!("the repository's copy is not what was saved");
                 }
-                let part = part_file(&to, &f.path)?;
+                let part = part_file(&to, &w.dest)?;
                 fs::write(&part, data)?;
                 Ok(part)
             })();
             match made {
                 Ok(part) => {
-                    if let Some(why) = finish(out, f, &part) {
-                        fail(out, &f.path, &why);
+                    if let Some(why) = finish(out, w, &part) {
+                        fail(out, &w.dest, &why);
                     }
                 }
-                Err(e) => fail(out, &f.path, &format!("{e:#}")),
+                Err(e) => fail(out, &w.dest, &format!("{e:#}")),
             }
         }
 
         if let Some(k) = &k {
             let (mut files, mut into) = (Vec::new(), Vec::new());
-            for f in wanted.iter().filter(|f| !f.parts.is_empty()) {
-                match part_file(&to, &f.path) {
+            for w in wanted.iter().filter(|w| !w.f.parts.is_empty()) {
+                match part_file(&to, &w.dest) {
                     Ok(p) => {
-                        files.push(*f);
+                        files.push(w);
                         into.push(p);
                     }
-                    Err(e) => fail(out, &f.path, &format!("{e:#}")),
+                    Err(e) => fail(out, &w.dest, &format!("{e:#}")),
                 }
             }
-            let things: Vec<&[Part]> = files.iter().map(|f| f.parts.as_slice()).collect();
-            for ((f, part), bad) in files.iter().zip(&into).zip(assemble(&s, index, k, &work, &things, &into, out)) {
+            let things: Vec<&[Part]> = files.iter().map(|w| w.f.parts.as_slice()).collect();
+            for ((w, part), bad) in files.iter().zip(&into).zip(assemble(&s, index, k, &work, &things, &into, out)) {
                 match bad {
                     Some(why) => {
                         let _ = fs::remove_file(part);
-                        fail(out, &f.path, &why);
+                        fail(out, &w.dest, &why);
                     }
                     None => {
-                        if let Some(why) = finish(out, f, part) {
-                            fail(out, &f.path, &why);
+                        if let Some(why) = finish(out, w, part) {
+                            fail(out, &w.dest, &why);
                         }
                     }
                 }
             }
-            for h in &histories {
-                let bundle = work.join("history.bundle");
-                fs::File::create(&bundle)?;
-                let bad = assemble(&s, index, k, &work, &[h.parts.as_slice()], std::slice::from_ref(&bundle), out).pop().flatten();
-                let back = match bad {
-                    Some(why) => Err(anyhow!(why)),
-                    None if vault::file_sha256(&bundle)? != h.sha256 => Err(anyhow!("what came back is not what was saved")),
-                    None => history(&to, h, &bundle),
-                };
-                match back {
-                    Ok(message) => emit(out, json!({"event": "history", "path": h.path, "message": message})),
-                    Err(e) => fail(out, &h.path, &format!("its history: {e:#}")),
-                }
-                let _ = fs::remove_file(&bundle);
+        }
+        // repositories saved whole get their history beside the files
+        for h in histories.iter().filter(|h| h.clone.is_none() && !h.parts.is_empty()) {
+            let back = bundle_of(out, h, "history.bundle").and_then(|b| b.context("there is nothing to open it with")).and_then(|b| history(&to, h, &b));
+            match back {
+                Ok(message) => emit(out, json!({"event": "history", "path": h.path, "message": message})),
+                Err(e) => fail(out, &h.path, &format!("its history: {e:#}")),
             }
+            let _ = fs::remove_file(work.join("history.bundle"));
         }
         for (path, how) in index.again.iter().filter(|(p, _)| within(p, &o.only)).take(200) {
             emit(out, json!({"event": "again", "path": path, "how": how}));
         }
+        let apart = if chats > 0 { format!(" AI chats are in {}.", worth::CHATS_DIR) } else { String::new() };
         emit(out, json!({"event": "summary", "restored": restored, "already_there": there, "failed": failed, "refused": refused, "deleted_left_out": deleted,
-            "message": format!("Restored {restored} files into {}; {there} were already there and were left as they are.", to.display())}));
+            "message": format!("Restored {restored} files into {}; {there} were already there and were left as they are.{apart}", to.display())}));
         Ok(failed == 0)
     })();
     let _ = fs::remove_dir_all(&work);
@@ -442,8 +657,8 @@ fn restore_all(out: &mut dyn Write, c: &Ctx, home: &Path, o: &Options, given: Op
 }
 
 /// Check that what the lists name is on GitHub. `full` downloads every piece and checks every file in it.
-pub fn verify(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool, given: Option<&str>) -> bool {
-    match verify_all(out, c, home, full, given) {
+pub fn verify(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool) -> bool {
+    match verify_all(out, c, home, full) {
         Ok(ok) => ok,
         Err(e) => {
             emit(out, json!({"event": "failed", "message": format!("Could not check: {e:#}.").replace(c.token, "***")}));
@@ -452,15 +667,16 @@ pub fn verify(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool, given: Opti
     }
 }
 
-fn verify_all(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool, given: Option<&str>) -> Result<bool> {
+fn verify_all(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool) -> Result<bool> {
     let s = open(c, home)?;
     let (mut files, mut pieces) = (0u64, 0u64);
+    let mut opened: Option<(String, Key)> = None;
     let mut bad: Vec<Value> = Vec::new();
     let mut wrong = |path: &str, why: String| bad.push(json!({"event": "failed", "path": path, "message": format!("{path}: {why}.")}));
     for index in s.indexes.values() {
         // what each thing is: (name, size, sha256, parts)
         let sealed: Vec<(&str, u64, &str, &[Part])> = index.files.values().filter(|f| !f.parts.is_empty()).map(|f| (f.path.as_str(), f.size, f.sha256.as_str(), f.parts.as_slice()))
-            .chain(index.history.values().map(|h| (h.path.as_str(), h.size, h.sha256.as_str(), h.parts.as_slice())))
+            .chain(index.history.values().filter(|h| !h.parts.is_empty()).map(|h| (h.path.as_str(), h.size, h.sha256.as_str(), h.parts.as_slice())))
             .collect();
         for f in index.files.values().filter(|f| f.parts.is_empty()) {
             files += 1;
@@ -485,7 +701,10 @@ fn verify_all(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool, given: Opti
         if !full || sealed.is_empty() {
             continue;
         }
-        let k = key(c, given, &index.recipient)?;
+        if opened.as_ref().is_none_or(|(r, _)| *r != index.recipient) {
+            opened = Some((index.recipient.clone(), unlock(out, c, &s, &index.recipient)?));
+        }
+        let Some((_, k)) = &opened else { continue };
         fs::DirBuilder::new().recursive(true).mode(0o700).create(c.data)?;
         let work = c.data.join(format!("files-restore-{}", vault::random_name()?));
         fs::DirBuilder::new().mode(0o700).create(&work)?;
@@ -493,7 +712,7 @@ fn verify_all(out: &mut dyn Write, c: &Ctx, home: &Path, full: bool, given: Opti
         let mut hashes: HashMap<usize, (Sha256, u64)> = HashMap::new();
         for id in in_order(things.iter().copied()) {
             let read = fetch(&s, index, &id, &work).and_then(|path| {
-                let mut plain = vault::open_piece(&path, &k)?;
+                let mut plain = vault::open_piece(&path, k)?;
                 read_piece(&mut plain, &id, &things, &mut |i, offset, bytes| {
                     let (h, done) = hashes.entry(i).or_default();
                     if *done != offset {

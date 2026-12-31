@@ -45,9 +45,6 @@ pub trait Store {
 /// The system keyring (GNOME Keyring / KWallet through the Secret Service). Encrypted at rest by the desktop.
 pub struct Keyring;
 
-/// The recovery key of `files save`, in the same keyring under its own name.
-pub struct RecoveryKey;
-
 fn map_kr(e: keyring::Error) -> StoreErr {
     match e {
         keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => StoreErr::NoKeyring,
@@ -83,18 +80,6 @@ impl Store for Keyring {
     }
     fn delete(&self) -> Result<(), StoreErr> {
         forget(ACCOUNT)
-    }
-}
-
-impl Store for RecoveryKey {
-    fn get(&self) -> Result<Option<String>, StoreErr> {
-        read("files-recovery-key")
-    }
-    fn set(&self, key: &str) -> Result<(), StoreErr> {
-        entry("files-recovery-key")?.set_password(key).map_err(map_kr)
-    }
-    fn delete(&self) -> Result<(), StoreErr> {
-        forget("files-recovery-key")
     }
 }
 

@@ -87,6 +87,16 @@ computer, `applications/linux/<system>/` to every version of one (ubuntu, fedora
 into `applications/linux/<system>/<version>/` goes on top. On Fedora the watcher captures the packages you asked
 dnf for. The layout and the precedence rules are in [`lifestream/README.md`](lifestream/README.md).
 
+### Your files
+
+`lifestream files save` keeps what would be lost with this drive in your home repository: text files as they are, the
+rest encrypted on your computer and attached to the repository's releases. Run `lifestream files setup` once, in a
+terminal, to choose the passphrase that protects them, then `lifestream files save` to see what would be saved and
+`lifestream files save --yes` to save it. **Without the passphrase the encrypted files cannot be opened.** Restoring on a
+new computer takes your GitHub sign-in and that passphrase. Downloads, installers and games are listed rather than
+copied, and sign-in stores, keyrings, browser profiles and key folders are never sent. There is no screen for it yet; the
+details are in [`lifestream/README.md`](lifestream/README.md).
+
 ## The launcher
 
 A GNOME Shell extension (`packaging/gnome-extension`) draws the **Alt+Space** launcher inside the shell,

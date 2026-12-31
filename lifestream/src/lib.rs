@@ -25,6 +25,7 @@ pub mod home;
 pub mod leftout;
 pub mod machine;
 pub mod models;
+pub mod passphrase;
 pub mod push;
 pub mod query;
 pub mod reposize;
@@ -38,8 +39,10 @@ pub mod substreams;
 pub mod survey;
 pub mod system;
 pub mod tree;
+mod unsent;
 pub mod update;
 mod vault;
+mod worth;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -291,24 +294,20 @@ pub(crate) fn parse_settings_home(text: &str, home: &Path) -> Option<PathBuf> {
 
 /// Paths (absolute) that must never be read: `sensitive = true` rules + [secrets].
 pub(crate) fn sensitive_paths(manifest: &Path, home: &Path) -> Result<Vec<PathBuf>> {
-    let v: toml::Value = toml::from_str(&fs::read_to_string(manifest)?)
-        .with_context(|| format!("parsing {}", manifest.display()))?;
-    let mut out = Vec::new();
-    if let Some(rules) = v.get("rule").and_then(|r| r.as_array()) {
-        for r in rules {
-            if r.get("sensitive").and_then(|s| s.as_bool()) == Some(true) {
-                if let Some(p) = r.get("path").and_then(|p| p.as_str()) {
-                    out.push(home.join(p));
-                }
-            }
-        }
-    }
+    let mut out = flagged_paths(manifest, home, "sensitive")?;
+    let v: toml::Value = toml::from_str(&fs::read_to_string(manifest)?).with_context(|| format!("parsing {}", manifest.display()))?;
     if let Some(paths) = v.get("secrets").and_then(|s| s.get("paths")).and_then(|p| p.as_array()) {
-        for p in paths.iter().filter_map(|p| p.as_str()) {
-            out.push(home.join(p));
-        }
+        out.extend(paths.iter().filter_map(|p| p.as_str()).map(|p| home.join(p)));
     }
     Ok(out)
+}
+
+/// Paths (absolute) of the `[[rule]]`s in the manifest that have `<flag> = true`.
+pub(crate) fn flagged_paths(manifest: &Path, home: &Path, flag: &str) -> Result<Vec<PathBuf>> {
+    let v: toml::Value = toml::from_str(&fs::read_to_string(manifest)?)
+        .with_context(|| format!("parsing {}", manifest.display()))?;
+    let rules = v.get("rule").and_then(|r| r.as_array()).map(Vec::as_slice).unwrap_or_default();
+    Ok(rules.iter().filter(|r| r.get(flag).and_then(|s| s.as_bool()) == Some(true)).filter_map(|r| r.get("path").and_then(|p| p.as_str())).map(|p| home.join(p)).collect())
 }
 
 pub(crate) fn sha256_file(p: &Path) -> std::io::Result<String> {
