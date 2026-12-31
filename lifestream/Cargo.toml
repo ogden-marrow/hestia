@@ -6,6 +6,7 @@ license = "MIT"
 description = "Lifestream: read-only ingest and deterministic filing of your files into a time-ordered stream"
 
 [dependencies]
+age = { version = "0.13", default-features = false }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap = { version = "4", features = ["derive"] }

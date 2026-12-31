@@ -4,6 +4,8 @@
 # own files survived. Runs in a scratch HOME with stand-ins for every system command (systemctl, gsettings, ...), so it
 # can never touch a real session. (Build first: install.sh builds if needed.)
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"   # keep the toolchain findable
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

@@ -8,7 +8,8 @@
 //!  * Only a private repository that the signed-in person owns is pushed to, checked before every push.
 //!  * Never forced: a rewritten branch is sent beside the older copy, under `hestia-saved/later/`.
 //!  * What is scanned is what is sent: every object reachable from what is about to be pushed. A secret, a private place
-//!    (deny.rs), an AI chat transcript or a file over 95 MB is never sent; if history holds one, copies without history go.
+//!    (deny.rs, or a `sensitive = true` rule of the person's own), an AI chat transcript or a file over 95 MB is never
+//!    sent; if history holds one, copies without history go.
 
 use crate::auth::{classify, emit, whoami, Endpoints};
 use crate::files::{self, Item, Kind};
@@ -28,9 +29,10 @@ use std::process::{Command, Stdio};
 
 const MAX_FILE: u64 = 95 * 1024 * 1024;
 const BIG: &str = "over 95 MB";
-const TRANSCRIPT: &str = "an AI chat transcript";
+pub(crate) const TRANSCRIPT: &str = "an AI chat transcript";
 const PRIVATE: &str = "a private place (keys, sign-ins or passwords)";
-const SECRET: &str = "it looks like it holds a secret";
+const OWN: &str = "private by your own rule";
+pub(crate) const SECRET: &str = "it looks like it holds a secret";
 const WORKFLOW: &str = "a workflow file, which GitHub does not let Hestia's sign-in send";
 /// Every branch Hestia adds starts with this.
 const NS: &str = "hestia-saved";
@@ -123,12 +125,13 @@ fn push_all(out: &mut dyn Write, c: &Ctx, home: &Path) -> Result<bool> {
     let _ = fs::remove_dir_all(&work); // ours alone: what an interrupted run left
     let mut record = load(c.data)?;
     let dev = fs::metadata(home)?.dev();
+    let mine = files::own_rules(home)?;
     let (mut pushed, mut failed) = (0, 0);
     for item in projects(home, Some(&user))? {
-        let mut done = save(c, &user, home, dev, &item.path, &work.join("repo"), &mut record, false);
+        let mut done = save(c, &user, home, &mine, dev, &item.path, &work.join("repo"), &mut record, false);
         // GitHub only says so when asked: send the rest without the workflow files
         if done.as_ref().is_err_and(|e| workflow_refused(&e.to_string())) {
-            done = save(c, &user, home, dev, &item.path, &work.join("repo"), &mut record, true);
+            done = save(c, &user, home, &mine, dev, &item.path, &work.join("repo"), &mut record, true);
         }
         let _ = fs::remove_dir_all(&work);
         match done {
@@ -171,7 +174,7 @@ fn git() -> Command {
 }
 
 /// The person's repository, for read-only questions. Named outright, so git never wanders to a repository above it.
-fn theirs(dir: &Path) -> Command {
+pub(crate) fn theirs(dir: &Path) -> Command {
     let mut c = git();
     // no signature checks either: those would run whatever program their config names
     c.args(["-c", "log.showSignature=false"]).arg("-C").arg(dir).arg("--git-dir").arg(dir.join(".git")).arg("--work-tree").arg(dir);
@@ -208,11 +211,15 @@ fn split0(b: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// The throwaway repository, and the folder it takes a copy of.
-struct Work<'a> {
+pub(crate) struct Work<'a> {
     repo: &'a Path,
     dir: &'a Path,
     /// the folder, relative to home
     rel: &'a str,
+    /// the person's own private places, relative to home
+    mine: &'a [String],
+    /// files over 95 MB may go (encrypted, never as git files on GitHub): they are read as a stream instead of refused
+    big_ok: bool,
     no_workflows: bool,
     /// contents already looked at and found fine (object, read as .jsonl): not read a second time
     fine: RefCell<HashSet<(String, bool, bool)>>,
@@ -236,7 +243,7 @@ pub(crate) fn transcript_path(path: &str) -> bool {
 }
 
 /// A chat transcript whatever it is called: Claude Code's session lines, chat messages in a .jsonl, a claude.ai export.
-fn transcript_content(jsonl: bool, data: &[u8]) -> bool {
+pub(crate) fn transcript_content(jsonl: bool, data: &[u8]) -> bool {
     if !matches!(data.iter().find(|b| !b.is_ascii_whitespace()), Some(b'{' | b'[')) {
         return false;
     }
@@ -251,29 +258,52 @@ fn transcript_content(jsonl: bool, data: &[u8]) -> bool {
     })
 }
 
-impl Work<'_> {
+/// Why a file is never sent, judged by its names alone: `full` is relative to home, `inner` to the folder being saved.
+fn refused_at(full: &str, inner: &str, mine: &[String]) -> Option<&'static str> {
+    if transcript_path(full) {
+        return Some(TRANSCRIPT);
+    }
+    if crate::coverage::covered_by(mine, full) {
+        return Some(OWN);
+    }
+    let parts: Vec<&str> = inner.split('/').collect();
+    // a private folder counts wherever it sits in the project, not only at the top of the home folder
+    // a source file may be named for what it handles (`tokenizer.rs`): for code only the private folders count, and its contents are read
+    let private = if secrets::is_code(inner) { deny::kind_of(full).is_some() } else { deny::private_place(full) };
+    if private || (0..parts.len()).any(|i| deny::kind_of(&parts[i..].join("/")).is_some()) {
+        return Some(PRIVATE);
+    }
+    // names are sent too
+    (!secrets::scan(inner.as_bytes()).is_empty()).then_some(SECRET)
+}
+
+/// The same for a file named from the home folder.
+pub(crate) fn never(rel: &str, mine: &[String]) -> Option<&'static str> {
+    refused_at(rel, rel, mine)
+}
+
+impl<'a> Work<'a> {
+    /// A fresh throwaway repository at `repo` for the folder `dir`.
+    pub(crate) fn new(repo: &'a Path, dir: &'a Path, rel: &'a str, mine: &'a [String], big_ok: bool, no_workflows: bool) -> Result<Work<'a>> {
+        let _ = fs::remove_dir_all(repo);
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(repo)?;
+        let w = Work { repo, dir, rel, mine, big_ok, no_workflows, fine: RefCell::default() };
+        let mut init = w.ours();
+        init.args(["init", "-q", "--bare", "--template="]);
+        run(init, b"")?;
+        Ok(w)
+    }
+
     /// Why this path (inside the folder) is never sent, judged by its name alone.
     fn refused(&self, inner: &str) -> Option<&'static str> {
-        let full = format!("{}/{inner}", self.rel);
-        if transcript_path(&full) {
-            return Some(TRANSCRIPT);
-        }
-        let parts: Vec<&str> = inner.split('/').collect();
-        // a private folder counts wherever it sits in the project, not only at the top of the home folder
-        // a source file may be named for what it handles (`tokenizer.rs`): for code only the private folders count, and its contents are read
-        let private = if secrets::is_code(inner) { deny::kind_of(&full).is_some() } else { deny::private_place(&full) };
-        if private || (0..parts.len()).any(|i| deny::kind_of(&parts[i..].join("/")).is_some()) {
-            return Some(PRIVATE);
-        }
-        // names are sent too
-        if !secrets::scan(inner.as_bytes()).is_empty() {
-            return Some(SECRET);
+        if let Some(why) = refused_at(&format!("{}/{inner}", self.rel), inner, self.mine) {
+            return Some(why);
         }
         (self.no_workflows && inner.starts_with(".github/workflows/")).then_some(WORKFLOW)
     }
 
     /// The throwaway repository, blind to the person's git settings: no address rewriting, no filters.
-    fn ours(&self) -> Command {
+    pub(crate) fn ours(&self) -> Command {
         let mut c = git();
         c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
         c.arg("--git-dir").arg(self.repo);
@@ -329,7 +359,7 @@ impl Work<'_> {
     }
 
     /// Look at every object reachable from `tips`, and every path any of their commits ever had.
-    fn scan(&self, tips: &[String]) -> Result<Scan> {
+    pub(crate) fn scan(&self, tips: &[String]) -> Result<Scan> {
         let mut found = Scan::default();
         if tips.is_empty() {
             return Ok(found);
@@ -376,8 +406,21 @@ impl Work<'_> {
             let size: u64 = size.parse()?;
             let mut data = Vec::new();
             if kind == "blob" && size > MAX_FILE {
-                std::io::copy(&mut (&mut read).take(size), &mut std::io::sink())?;
-                found.flag(sha, BIG.into(), &paths);
+                let mut body = (&mut read).take(size);
+                if self.big_ok {
+                    // the start is looked at for a chat transcript, and all of it for secrets, a piece at a time
+                    (&mut body).take(1 << 20).read_to_end(&mut data)?;
+                    let name = paths.get(sha).and_then(|p| p.iter().next()).map_or("", String::as_str);
+                    if transcript_content(jsonl(sha), &data) {
+                        found.flag(sha, TRANSCRIPT.into(), &paths);
+                    }
+                    if let Some(f) = secrets::scan_reader_named(name, BufReader::new(std::io::Cursor::new(&data).chain(&mut body)))?.first() {
+                        found.flag(sha, format!("{SECRET} ({})", f.rule), &paths);
+                    }
+                } else {
+                    found.flag(sha, BIG.into(), &paths);
+                }
+                std::io::copy(&mut body, &mut std::io::sink())?;
             } else {
                 (&mut read).take(size).read_to_end(&mut data)?;
             }
@@ -407,9 +450,9 @@ impl Work<'_> {
 
 /// What a scan found that must not be sent.
 #[derive(Default)]
-struct Scan {
+pub(crate) struct Scan {
     /// path to the reason, for the person
-    paths: BTreeMap<String, String>,
+    pub(crate) paths: BTreeMap<String, String>,
     blobs: HashSet<String>,
     /// a commit or tag message holds what looks like a secret
     message: bool,
@@ -422,31 +465,31 @@ impl Scan {
             self.paths.entry(p.clone()).or_insert_with(|| why.clone());
         }
     }
-    fn clean(&self) -> bool {
+    pub(crate) fn clean(&self) -> bool {
         self.paths.is_empty() && self.blobs.is_empty() && !self.message
     }
 }
 
 // ---- reading the person's folder ---------------------------------------------------------------------------------
 
-struct History {
+pub(crate) struct History {
     /// (name, commit)
     branches: Vec<(String, String)>,
     /// (name, tag or commit)
     tags: Vec<(String, String)>,
     stashes: Vec<String>,
-    head: Option<String>,
-    shallow: bool,
+    pub(crate) head: Option<String>,
+    pub(crate) shallow: bool,
 }
 
 impl History {
-    fn tips(&self) -> Vec<String> {
+    pub(crate) fn tips(&self) -> Vec<String> {
         self.branches.iter().chain(&self.tags).map(|(_, s)| s).chain(&self.stashes).chain(&self.head).cloned().collect()
     }
 }
 
 /// Refs, stashes and HEAD of their repository, with every object behind them copied into ours.
-fn history(w: &Work) -> Result<History> {
+pub(crate) fn history(w: &Work) -> Result<History> {
     let mut h = History { branches: vec![], tags: vec![], stashes: vec![], head: None, shallow: false };
     if !w.dir.join(".git").exists() {
         return Ok(h);
@@ -694,20 +737,52 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-fn shown(path: &str) -> &str {
+pub(crate) fn shown(path: &str) -> &str {
     if secrets::scan(path.as_bytes()).is_empty() { path } else { "(a name that looks like a secret)" }
+}
+
+/// The refs to send for a repository's past: all of its branches, tags and stashes when the history is complete and holds
+/// nothing that is never sent, else the files of each branch and stash without history and without what must not go.
+pub(crate) fn history_refs(w: &Work, h: &History, found: &Scan, full_history: bool) -> Result<Vec<(String, String)>> {
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    if full_history {
+        for (name, sha) in &h.branches {
+            let safe = if secrets::scan(name.as_bytes()).is_empty() { name.clone() } else { format!("{NS}/branch-{}", &sha[..12]) };
+            wanted.push((format!("refs/heads/{safe}"), sha.clone()));
+        }
+        wanted.extend(h.tags.iter().filter(|(n, _)| secrets::scan(n.as_bytes()).is_empty()).map(|(n, s)| (format!("refs/tags/{n}"), s.clone())));
+        wanted.extend(h.stashes.iter().map(|s| (format!("refs/heads/{NS}/stash-{}", &s[..12]), s.clone())));
+        return Ok(wanted);
+    }
+    // no history: the files of each branch and stash as they are at its tip, without what must not be sent
+    let empty = w.write_tree(b"")?;
+    let mut tips: Vec<(String, String)> = h.branches.iter().map(|(n, s)| (format!("branch/{}", if secrets::scan(n.as_bytes()).is_empty() { n } else { "unnamed" }), s.clone())).collect();
+    for s in &h.stashes {
+        tips.push(("stash".into(), s.clone()));
+        let mut g = w.ours();
+        g.args(["rev-parse", "-q", "--verify", &format!("{s}^3")]);
+        if let Ok(untracked) = text(g) {
+            tips.push(("stash-new-files".into(), untracked));
+        }
+    }
+    for (name, sha) in tips {
+        let t = w.filtered(&sha, found)?;
+        if t == empty {
+            continue;
+        }
+        let mut g = w.ours();
+        g.args(["show", "-s", "--format=%ct", &sha]);
+        let commit = w.commit(&t, None, text(g)?.parse().unwrap_or(0), "Saved by Hestia: files only, without history")?;
+        wanted.push((format!("refs/heads/{NS}/{name}-{}", &commit[..12]), commit));
+    }
+    Ok(wanted)
 }
 
 /// Save one folder. `Ok(None)` means there was nothing in it.
 #[allow(clippy::too_many_arguments)]
-fn save(c: &Ctx, user: &str, home: &Path, dev: u64, rel: &str, repo: &Path, record: &mut Record, no_workflows: bool) -> Result<Option<Value>> {
+fn save(c: &Ctx, user: &str, home: &Path, mine: &[String], dev: u64, rel: &str, repo: &Path, record: &mut Record, no_workflows: bool) -> Result<Option<Value>> {
     let dir = home.join(rel);
-    let _ = fs::remove_dir_all(repo);
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(repo)?;
-    let w = Work { repo, dir: &dir, rel, no_workflows, fine: RefCell::default() };
-    let mut init = w.ours();
-    init.args(["init", "-q", "--bare", "--template="]);
-    run(init, b"")?;
+    let w = Work::new(repo, &dir, rel, mine, false, no_workflows)?;
 
     let h = history(&w)?;
     let mut left = BTreeMap::new();
@@ -732,36 +807,7 @@ fn save(c: &Ctx, user: &str, home: &Path, dev: u64, rel: &str, repo: &Path, reco
     let key = format!("{tree} {}", parent.unwrap_or("-"));
     let date = saved.as_ref().filter(|s| s.snapshot == key).map(|s| s.date).unwrap_or_else(|| chrono::Utc::now().timestamp());
 
-    let mut wanted: Vec<(String, String)> = Vec::new();
-    if full_history {
-        for (name, sha) in &h.branches {
-            let safe = if secrets::scan(name.as_bytes()).is_empty() { name.clone() } else { format!("{NS}/branch-{}", &sha[..12]) };
-            wanted.push((format!("refs/heads/{safe}"), sha.clone()));
-        }
-        wanted.extend(h.tags.iter().filter(|(n, _)| secrets::scan(n.as_bytes()).is_empty()).map(|(n, s)| (format!("refs/tags/{n}"), s.clone())));
-        wanted.extend(h.stashes.iter().map(|s| (format!("refs/heads/{NS}/stash-{}", &s[..12]), s.clone())));
-    } else {
-        // no history: the files of each branch and stash as they are at its tip, without what must not be sent
-        let mut tips: Vec<(String, String)> = h.branches.iter().map(|(n, s)| (format!("branch/{}", if secrets::scan(n.as_bytes()).is_empty() { n } else { "unnamed" }), s.clone())).collect();
-        for s in &h.stashes {
-            tips.push(("stash".into(), s.clone()));
-            let mut g = w.ours();
-            g.args(["rev-parse", "-q", "--verify", &format!("{s}^3")]);
-            if let Ok(untracked) = text(g) {
-                tips.push(("stash-new-files".into(), untracked));
-            }
-        }
-        for (name, sha) in tips {
-            let t = w.filtered(&sha, &old_found)?;
-            if t == empty {
-                continue;
-            }
-            let mut g = w.ours();
-            g.args(["show", "-s", "--format=%ct", &sha]);
-            let commit = w.commit(&t, None, text(g)?.parse().unwrap_or(0), "Saved by Hestia: files only, without history")?;
-            wanted.push((format!("refs/heads/{NS}/{name}-{}", &commit[..12]), commit));
-        }
-    }
+    let mut wanted = history_refs(&w, &h, &old_found, full_history)?;
     let history_sent = full_history && (h.head.is_some() || !wanted.is_empty());
     if tree == empty && wanted.is_empty() {
         if left.is_empty() {

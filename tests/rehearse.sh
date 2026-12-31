@@ -4,6 +4,8 @@
 # writes the wrong content, follows a link, sets setuid) each fail with a plain sentence; a poisoned repository passes only because
 # the protections hold. After every run the scratch folder is gone and nothing outside it changed. Temp HOME only: never the real one.
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 lib="$here/packaging/libexec"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

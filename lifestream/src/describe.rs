@@ -1143,11 +1143,7 @@ pub fn describe(c: &Computer, repo: &Path, time: Duration) -> Result<Description
     let name = Some(machine::slug(&c.machine.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "this-computer".into());
     let saved = push::load(&c.share.join("hestia"))?;
     let me = me(&c.share, &saved);
-    let (mut items, unfinished) = files::plan_within(&home, me.as_deref(), &|rel| coverage::covered_by(&mine, rel), Some(deadline))?;
-    // `~/snap` holds what snap apps saved, not the apps: installing them again brings none of it back
-    for i in items.iter_mut().filter(|i| i.from == From::Store && i.path == "snap") {
-        (i.kind, i.from) = (Kind::Personal, From::Files);
-    }
+    let (items, unfinished) = files::plan_within(&home, me.as_deref(), &|rel| coverage::covered_by(&mine, rel), Some(deadline))?;
 
     let mut walk = Walk {
         home: home.clone(),

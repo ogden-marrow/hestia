@@ -27,7 +27,9 @@ pub mod models;
 pub mod push;
 pub mod query;
 pub mod reposize;
+pub mod restore;
 pub mod rules;
+pub mod save;
 pub mod secrets;
 pub mod semantic;
 pub mod steam;
@@ -36,6 +38,7 @@ pub mod survey;
 pub mod system;
 pub mod tree;
 pub mod update;
+mod vault;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};

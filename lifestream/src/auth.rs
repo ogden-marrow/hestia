@@ -45,6 +45,9 @@ pub trait Store {
 /// The system keyring (GNOME Keyring / KWallet through the Secret Service). Encrypted at rest by the desktop.
 pub struct Keyring;
 
+/// The recovery key of `files save`, in the same keyring under its own name.
+pub struct RecoveryKey;
+
 fn map_kr(e: keyring::Error) -> StoreErr {
     match e {
         keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => StoreErr::NoKeyring,
@@ -52,28 +55,46 @@ fn map_kr(e: keyring::Error) -> StoreErr {
     }
 }
 
-impl Keyring {
-    fn entry() -> Result<keyring::Entry, StoreErr> {
-        keyring::Entry::new(SERVICE, ACCOUNT).map_err(map_kr)
+fn entry(account: &str) -> Result<keyring::Entry, StoreErr> {
+    keyring::Entry::new(SERVICE, account).map_err(map_kr)
+}
+
+fn read(account: &str) -> Result<Option<String>, StoreErr> {
+    match entry(account)?.get_password() {
+        Ok(t) => Ok(Some(t)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(map_kr(e)),
+    }
+}
+
+fn forget(account: &str) -> Result<(), StoreErr> {
+    match entry(account)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(map_kr(e)),
     }
 }
 
 impl Store for Keyring {
     fn get(&self) -> Result<Option<String>, StoreErr> {
-        match Self::entry()?.get_password() {
-            Ok(t) => Ok(Some(t)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(map_kr(e)),
-        }
+        read(ACCOUNT)
     }
     fn set(&self, token: &str) -> Result<(), StoreErr> {
-        Self::entry()?.set_password(token).map_err(map_kr)
+        entry(ACCOUNT)?.set_password(token).map_err(map_kr)
     }
     fn delete(&self) -> Result<(), StoreErr> {
-        match Self::entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(map_kr(e)),
-        }
+        forget(ACCOUNT)
+    }
+}
+
+impl Store for RecoveryKey {
+    fn get(&self) -> Result<Option<String>, StoreErr> {
+        read("files-recovery-key")
+    }
+    fn set(&self, key: &str) -> Result<(), StoreErr> {
+        entry("files-recovery-key")?.set_password(key).map_err(map_kr)
+    }
+    fn delete(&self) -> Result<(), StoreErr> {
+        forget("files-recovery-key")
     }
 }
 

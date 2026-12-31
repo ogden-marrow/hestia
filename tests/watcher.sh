@@ -2,6 +2,8 @@
 # The machine watcher on a brand-new home repository: first capture, then one commit per change, and no
 # crash when nothing is set up. Runs in a scratch HOME; never touches the real one.
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 w="$here/packaging/libexec/watch.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

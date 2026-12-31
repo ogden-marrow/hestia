@@ -5,6 +5,8 @@
 # shellcheck disable=SC2088 # a literal "~/" is what capture-paths.txt holds
 # shellcheck disable=SC2254 # want() takes a glob on purpose
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 w="$here/packaging/libexec/watch.sh"
 T="$(mktemp -d)"; trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT

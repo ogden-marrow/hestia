@@ -4,10 +4,11 @@
 //! drive is entered, private places are never opened. When unsure, something counts as yours.
 //!
 //! Hidden folders in the home folder are not looked at: settings are the home repository's job, and application data
-//! (game saves kept there) is not covered yet.
+//! (game saves kept there) is not covered yet. What the person marked `sensitive = true` in the home repository's
+//! `manifest/rules.toml` is not looked at either.
 
-use crate::deny;
-use anyhow::{Context, Result};
+use crate::{coverage, deny};
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -65,7 +66,11 @@ pub enum From {
 /// Made again by building or running: neither uploaded nor listed.
 pub(crate) const REBUILT: &[&str] = &["target", "node_modules", ".venv", "venv", "__pycache__", ".cache"];
 /// Whole folders that a store or package manager brings back.
-const STORES: &[(&str, &str)] = &[("SteamLibrary", "Steam games: sign in to Steam and install them again"), ("snap", "Snap apps and their data: install the apps again")];
+const STORES: &[(&str, &str)] = &[("SteamLibrary", "Steam games: sign in to Steam and install them again")];
+/// Parts of a Steam library anywhere that Steam brings back (saved games are in `compatdata` and `userdata`, not here).
+const STEAM_PARTS: &[&str] = &["common", "downloading", "shadercache", "temp", "workshop"];
+/// `~/snap` holds what snap apps saved, not the apps.
+const SNAP: &str = "Data your snap apps saved: installing the apps again does not bring it back";
 const DOWNLOADED: &[(&str, &str)] = &[
     ("iso", "disc image"), ("img", "disk image"), ("img.xz", "disk image"), ("deb", "installer"), ("rpm", "installer"), ("appimage", "application"),
     ("msi", "installer"), ("gguf", "AI model"), ("safetensors", "AI model"),
@@ -132,11 +137,23 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// An address on another computer: a remote that is a folder here is lost with this drive.
+fn elsewhere(url: &str) -> bool {
+    match url.split_once("://") {
+        Some((scheme, _)) => scheme != "file",
+        // `user@host:path`
+        None => url.split_once(':').is_some_and(|(host, _)| host.contains('@') && !host.contains('/')),
+    }
+}
+
 /// A repository's group and sentence. `me` is the signed-in GitHub user, when known.
 fn repository(dir: &Path, me: Option<&str>) -> (Kind, String) {
     let url = origin(dir);
     let changed = git(dir, &["status", "--porcelain"]).map(|s| s.lines().filter(|l| !scratch(dir, l)).count());
-    let unsent = git(dir, &["rev-list", "--count", "--branches", "--not", "--remotes"]).and_then(|s| s.parse::<usize>().ok());
+    // only the remote the address is of counts: what another remote has (a copy on this drive) GitHub may lack
+    let remote = git(dir, &["remote"]).and_then(|r| r.lines().find(|n| *n == "origin").or_else(|| r.lines().next()).map(str::to_string));
+    let there = remote.map_or_else(|| "--remotes".to_string(), |r| format!("--remotes={r}"));
+    let unsent = git(dir, &["rev-list", "--count", "--branches", "--not", &there]).and_then(|s| s.parse::<usize>().ok());
     let stashed = git(dir, &["stash", "list"]).map(|s| s.lines().count()).unwrap_or(0);
     // a linked worktree shares its branches and stashes with the main folder, which reports them
     let linked = git(dir, &["rev-parse", "--git-dir"]) != git(dir, &["rev-parse", "--git-common-dir"]);
@@ -147,6 +164,9 @@ fn repository(dir: &Path, me: Option<&str>) -> (Kind, String) {
     let Some(url) = url else { return (Kind::Project, "A git repository with no remote: it is only on this computer".into()) };
     if changed + unsent + stashed > 0 {
         return (Kind::Project, format!("Not on GitHub yet: {changed} changed files, {unsent} unpushed commits, {stashed} stashes"));
+    }
+    if !elsewhere(&url) {
+        return (Kind::Project, "A git repository whose remote is a folder on this computer".into());
     }
     let mine = me.is_none_or(|m| url.to_ascii_lowercase().contains(&format!("github.com/{}/", m.to_ascii_lowercase())) || url.to_ascii_lowercase().contains(&format!("github.com:{}/", m.to_ascii_lowercase())));
     if mine { (Kind::Saved, "Fully on its remote".into()) } else { (Kind::Download, format!("git clone {url}")) }
@@ -162,6 +182,14 @@ struct Walk<'a> {
     /// the deadline passed: something was not looked at
     partial: bool,
     items: BTreeMap<(String, Kind), Found>,
+    /// when saving: every file of yours that is not inside a repository (which git lists itself)
+    collect: Option<Vec<String>>,
+    /// when saving: what is not looked into because it is private, (path, is a folder), so it can be said
+    withheld: Vec<(String, bool)>,
+    /// when saving: folders that could not be read
+    unread: Vec<String>,
+    /// names that are not text, so they can be neither shown nor saved
+    unreadable_names: u64,
 }
 
 struct Found {
@@ -185,6 +213,14 @@ impl Walk<'_> {
         }
     }
 
+    fn keep(&mut self, rel: &str, kind: Kind, from: From) {
+        if matches!(kind, Kind::Personal | Kind::Project) && from != From::Repo {
+            if let Some(c) = self.collect.as_mut() {
+                c.push(rel.to_string());
+            }
+        }
+    }
+
     fn skip(&self, rel: &str) -> bool {
         deny::private_place(rel) || (self.private)(rel)
     }
@@ -197,11 +233,22 @@ impl Walk<'_> {
 
     /// `owner` is the folder the files here are counted under; `rooted` says it is a repository or project, which keeps them all.
     fn dir(&mut self, dir: &Path, rel: &str, owner: (&str, Kind, From, &str), rooted: bool, depth: usize) {
-        if depth > MAX_DEPTH || self.skip(rel) || self.late() {
+        // saving leaves nothing out for being deep; the limit only keeps the walk from running away
+        let deepest = if self.collect.is_some() { MAX_DEPTH * 4 } else { MAX_DEPTH };
+        if depth > deepest || self.skip(rel) || self.late() {
             return;
         }
-        let Ok(read) = fs::read_dir(dir) else { return };
-        let mut entries: Vec<(String, bool)> = read.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?.is_dir()))).collect();
+        let Ok(read) = fs::read_dir(dir) else {
+            self.unread.push(rel.to_string());
+            return;
+        };
+        let mut entries: Vec<(String, bool)> = Vec::new();
+        for e in read.flatten() {
+            match (e.file_name().into_string(), e.file_type()) {
+                (Ok(n), Ok(t)) => entries.push((n, t.is_dir())),
+                _ => self.unreadable_names += 1,
+            }
+        }
         entries.sort();
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let (mut owned, mut kind, mut from, mut why) = (owner.0.to_string(), owner.1, owner.2, owner.3.to_string());
@@ -223,14 +270,30 @@ impl Walk<'_> {
             let path = dir.join(n);
             let child = format!("{rel}/{n}");
             let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-            if meta.is_symlink() || meta.dev() != self.dev || self.skip(&child) {
+            if meta.is_symlink() || meta.dev() != self.dev {
+                continue;
+            }
+            if self.skip(&child) {
+                if self.collect.is_some() && matches!(kind, Kind::Personal | Kind::Project) && from != From::Repo {
+                    self.withheld.push((child, *is_dir));
+                }
                 continue;
             }
             if *is_dir {
                 if n == ".git" || n == ".claude" || REBUILT.contains(&n.as_str()) || build_output(&path) {
                     continue;
                 }
-                if projects && !path.join(".git").exists() {
+                // the settings and sign-ins of snap apps, like the hidden folders of the home folder, are not saved yet
+                if self.collect.is_some() && n.starts_with('.') && child.starts_with("snap/") {
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("steamapps") && STEAM_PARTS.contains(&n.as_str()) {
+                    let bytes = self.size(&path, &child, depth + 1);
+                    self.add(&child, Kind::Download, From::Store, None, "Steam games: sign in to Steam and install them again");
+                    if let Some(e) = self.items.get_mut(&(child.clone(), Kind::Download)) {
+                        e.bytes += bytes;
+                    }
+                } else if projects && !path.join(".git").exists() {
                     self.dir(&path, &child, (&child, Kind::Project, From::Folder, "A project folder without git: it is only on this computer"), true, depth + 1);
                 } else {
                     self.dir(&path, &child, (&owned, kind, from, &why), rooted, depth + 1);
@@ -239,26 +302,101 @@ impl Walk<'_> {
                 self.add(&child, Kind::Download, From::File(what), Some(&meta), &format!("Download the {what} {n} again"));
             } else if meta.is_file() {
                 self.add(&owned, kind, from, Some(&meta), &why);
+                self.keep(&child, kind, from);
             }
         }
     }
 }
 
+/// Where the home repository is: the `home=` setting of this home folder, else `~/Home`.
+pub(crate) fn home_repo(home: &Path) -> PathBuf {
+    let settings = fs::read_to_string(home.join(".config/hestia/settings")).ok();
+    settings.and_then(|t| crate::parse_settings_home(&t, home)).unwrap_or_else(|| home.join("Home"))
+}
+
+/// What the person marked private in the home repository's rules, relative to the home folder. Rules that are there but
+/// cannot be read are an error: guessing that nothing is private would send what they said to keep.
+pub(crate) fn own_rules(home: &Path) -> Result<Vec<String>> {
+    let file = home_repo(home).join("manifest/rules.toml");
+    let damaged = || format!("{} could not be read, so what you marked private is unknown", file.display());
+    match fs::metadata(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(m) if m.is_file() && m.len() <= 1 << 20 => {}
+        _ => bail!("{}", damaged()),
+    }
+    let real = fs::canonicalize(home).with_context(|| format!("cannot read {}", home.display()))?;
+    let mut out = Vec::new();
+    for path in crate::sensitive_paths(&file, &real).with_context(damaged)? {
+        let Some(rel) = path.strip_prefix(&real).ok().or_else(|| path.strip_prefix(home).ok()).and_then(Path::to_str) else { continue };
+        let rel = rel.strip_prefix("~/").unwrap_or(rel).split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/");
+        if !rel.is_empty() {
+            out.push(rel);
+        }
+    }
+    Ok(out)
+}
+
+/// The home repository relative to the home folder, when it is inside it.
+pub(crate) fn home_repo_rel(home: &Path) -> Option<String> {
+    let real = fs::canonicalize(home).ok()?;
+    let repo = fs::canonicalize(home_repo(home)).ok()?;
+    repo.strip_prefix(real).ok()?.to_str().filter(|r| !r.is_empty()).map(str::to_string)
+}
+
+/// The plan, and (for saving) every file of yours that is not inside a repository.
+pub(crate) struct Listing {
+    pub items: Vec<Item>,
+    pub files: Vec<String>,
+    /// private places beside them: (path, is a folder)
+    pub withheld: Vec<(String, bool)>,
+    /// folders that could not be read
+    pub unread: Vec<String>,
+    pub unreadable_names: u64,
+}
+
+/// What is never looked at here: the person's own private places, and the copies `files save` puts in the home repository.
+fn kept_out(home: &Path) -> Result<Vec<String>> {
+    let mut out = own_rules(home)?;
+    out.extend(home_repo_rel(home).map(|r| format!("{r}/{}", crate::vault::COPIES)));
+    Ok(out)
+}
+
 /// Every group of the home folder, biggest first within each group.
 pub fn plan(home: &Path, me: Option<&str>) -> Result<Vec<Item>> {
-    Ok(plan_within(home, me, &|_| false, None)?.0)
+    let out = kept_out(home)?;
+    Ok(plan_within(home, me, &|rel| coverage::covered_by(&out, rel), None)?.0)
+}
+
+/// `plan` that also lists the files.
+pub(crate) fn listing(home: &Path, me: Option<&str>) -> Result<Listing> {
+    let out = kept_out(home)?;
+    Ok(walk(home, me, &|rel| coverage::covered_by(&out, rel), None, true)?.0)
 }
 
 /// `plan` that also keeps out of `private` places and stops at `deadline`; the second value says it could not finish.
 pub(crate) fn plan_within(home: &Path, me: Option<&str>, private: &dyn Fn(&str) -> bool, deadline: Option<Instant>) -> Result<(Vec<Item>, bool)> {
+    let (listing, partial) = walk(home, me, private, deadline, false)?;
+    Ok((listing.items, partial))
+}
+
+fn walk(home: &Path, me: Option<&str>, private: &dyn Fn(&str) -> bool, deadline: Option<Instant>, collect: bool) -> Result<(Listing, bool)> {
     let meta = fs::metadata(home).with_context(|| format!("cannot read {}", home.display()))?;
-    let mut w = Walk { home, dev: meta.dev(), me, private, deadline, partial: false, items: BTreeMap::new() };
+    let mut w = Walk { home, dev: meta.dev(), me, private, deadline, partial: false, items: BTreeMap::new(), collect: collect.then(Vec::new), withheld: Vec::new(), unread: Vec::new(), unreadable_names: 0 };
     let mut top: Vec<PathBuf> = fs::read_dir(w.home)?.flatten().map(|e| e.path()).collect();
     top.sort();
     for path in top {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            w.unreadable_names += 1;
+            continue;
+        };
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-        if name.starts_with('.') || meta.is_symlink() || meta.dev() != w.dev || w.skip(&name) {
+        if name.starts_with('.') || meta.is_symlink() || meta.dev() != w.dev {
+            continue;
+        }
+        if w.skip(&name) {
+            if collect {
+                w.withheld.push((name, meta.is_dir()));
+            }
             continue;
         }
         if let Some((_, how)) = STORES.iter().find(|(n, _)| *n == name) {
@@ -267,10 +405,21 @@ pub(crate) fn plan_within(home: &Path, me: Option<&str>, private: &dyn Fn(&str) 
             if let Some(e) = w.items.get_mut(&(name.clone(), Kind::Download)) {
                 e.bytes += bytes;
             }
+        } else if name == "snap" && meta.is_dir() {
+            if collect {
+                w.dir(&path, &name, (&name, Kind::Personal, From::Files, SNAP), true, 1);
+            } else {
+                let bytes = w.size(&path, &name, 0);
+                w.add(&name, Kind::Personal, From::Files, None, SNAP);
+                if let Some(e) = w.items.get_mut(&(name.clone(), Kind::Personal)) {
+                    e.bytes += bytes;
+                }
+            }
         } else if meta.is_dir() {
             w.dir(&path, &name, (&name, Kind::Personal, From::Files, "Your own files"), false, 1);
         } else if meta.is_file() {
             w.add(&name, Kind::Personal, From::Files, Some(&meta), "Your own file");
+            w.keep(&name, Kind::Personal, From::Files);
         }
     }
     let mut out: Vec<Item> = w
@@ -280,7 +429,7 @@ pub(crate) fn plan_within(home: &Path, me: Option<&str>, private: &dyn Fn(&str) 
         .map(|((path, kind), f)| Item { path, kind, bytes: f.bytes, why: f.why, from: f.from, changed: f.changed })
         .collect();
     out.sort_by(|a, b| a.kind.cmp(&b.kind).then(b.bytes.cmp(&a.bytes)).then(a.path.cmp(&b.path)));
-    Ok((out, w.partial))
+    Ok((Listing { items: out, files: w.collect.unwrap_or_default(), withheld: w.withheld, unread: w.unread, unreadable_names: w.unreadable_names }, w.partial))
 }
 
 impl Walk<'_> {
@@ -388,6 +537,40 @@ mod tests {
         assert_eq!(got("code/built").map(|g| g.0), Some(Kind::Download));
         assert_eq!(got("code/tooled").map(|g| g.0), Some(Kind::Saved));
         assert!(items.iter().all(|i| !i.path.contains(".ssh")));
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn snap_data_is_yours_own_rules_are_kept_and_a_remote_on_this_drive_is_no_copy() {
+        let t = std::env::temp_dir().join(format!("hestia-files-rules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        put(&t, "snap/editor/common/notes.txt", 4);
+        put(&t, "snap/editor/common/.config/session", 8);
+        put(&t, "snap/firefox/common/key", 100);
+        put(&t, "Documents/ours/diary.txt", 5);
+        put(&t, "Documents/other.txt", 1);
+        put(&t, "games/steamapps/common/title/data.pak", 50);
+        put(&t, "Home/files/Documents/other.txt", 1);
+        put(&t, "Home/manifest/rules.toml", 0);
+        fs::write(t.join("Home/manifest/rules.toml"), "[[rule]]\nsensitive = true\npath = \"Documents/ours\"\n").unwrap();
+        pushed(&t.join("code/local"), "/srv/copies/local.git");
+
+        let items = plan(&t, Some("me")).unwrap();
+        let got = |path: &str| items.iter().find(|i| i.path == path).map(|i| (i.kind, i.bytes));
+        assert_eq!(got("snap"), Some((Kind::Personal, 12)), "{items:?}");
+        assert_eq!(got("Documents"), Some((Kind::Personal, 1)), "what is marked private is not looked at");
+        assert_eq!(got("games/steamapps/common"), Some((Kind::Download, 50)));
+        assert_eq!(got("Home").map(|g| g.1), Some(fs::metadata(t.join("Home/manifest/rules.toml")).unwrap().len()), "the copies are not counted again");
+        assert_eq!(got("code/local").map(|g| g.0), Some(Kind::Project));
+
+        let list = listing(&t, Some("me")).unwrap();
+        for f in ["snap/editor/common/notes.txt", "Documents/other.txt"] {
+            assert!(list.files.iter().any(|x| x == f), "{f} in {:?}", list.files);
+        }
+        assert!(list.files.iter().all(|f| !f.contains(".config") && !f.contains("ours") && !f.contains("steamapps") && !f.starts_with("Home/files/")), "{:?}", list.files);
+
+        fs::write(t.join("Home/manifest/rules.toml"), "[[rule").unwrap();
+        assert!(plan(&t, None).unwrap_err().to_string().contains("could not be read"));
         fs::remove_dir_all(&t).unwrap();
     }
 }

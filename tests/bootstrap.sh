@@ -2,6 +2,8 @@
 # bootstrap.sh restores a machine safely: dry run by default, copies (never links), moves existing files aside,
 # and holds back anything that runs by itself unless asked. Runs in a scratch HOME; never touches the real one.
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 b="$here/packaging/libexec/bootstrap.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

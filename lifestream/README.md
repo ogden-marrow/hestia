@@ -320,9 +320,11 @@ JSON line per item, `{"path","kind","bytes","why"}`, then `{"event":"summary","g
 | `download` | can be fetched again; `why` says how (stores, installers, images, models, unpacked releases, clones of others' code with `--me <user>`) |
 | `saved` | a repository already fully on its remote |
 
-Build output (`target`, `node_modules`, `.venv`, `__pycache__`, `.cache`) is not counted. Private places are never opened, and
-hidden folders in the home folder are not looked at yet (so game saves kept there are **not** covered). When unsure, a thing
-counts as yours. `plan` uploads nothing.
+Build output (`target`, `node_modules`, `.venv`, `__pycache__`, `.cache`) is not counted. Private places are never opened,
+including everything you marked `sensitive = true` in your home repository's `manifest/rules.toml` (a rules file that cannot
+be read stops the command). Hidden folders in the home folder are not looked at yet (so game saves kept there are **not**
+covered). `~/snap` counts as yours: it holds what snap apps saved, and installing them again brings none of it back. When
+unsure, a thing counts as yours. `plan` uploads nothing.
 
 ### Saving projects (`lifestream files push`)
 
@@ -337,6 +339,8 @@ forms take `--home DIR` and `--share DIR`.
 
 **Your folder is only read.** No remote is added, no branch, index or file changes, no hook or fsmonitor of yours runs, and
 your own remotes are never pushed to. Git's work happens in a throwaway repository in Hestia's data folder.
+
+`files save` (below) keeps everything in your home repository instead; this command makes one repository per project.
 
 **What is sent.** A repository: its branches, tags, stashes, and a snapshot branch holding the files as they are now,
 uncommitted and new files included. A folder without git: one snapshot. Files are stored byte for byte.
@@ -361,6 +365,61 @@ the others, and the exit code is 1.
 some ordinary code, and the private-place rule covers any name containing `password`, `secret` or `token`: those files are
 left out and named. GitHub does not let Hestia's sign-in send workflow files (`.github/workflows`), so those are left out,
 without history.
+
+### Keeping all your files in your home repository (`lifestream files save`)
+
+```
+lifestream files save                       # dry run: what would be kept. No network, nothing created.
+lifestream files save --yes                 # first time: makes your recovery key, and sends nothing
+lifestream files key show                   # save a copy of the key somewhere other than this computer
+lifestream files save --yes --key-saved     # sends
+lifestream files save --yes                 # later runs: only what is new or changed
+lifestream files verify [--full]            # is it all there? --full downloads and opens every piece
+lifestream files restore [--yes]            # dry run unless --yes; --to DIR, --path FILE_OR_FOLDER, --from COMPUTER,
+                                            # --skip-deleted, --key-stdin
+lifestream files key use < key.txt          # on a new computer: put your saved key in its keyring
+```
+
+Everything goes to the **home repository** (sign in and create it first):
+
+| What | Where it goes |
+|---|---|
+| text files up to 1 MiB (code, documents) | committed as they are under `files/<path from home>`, so you can browse them on GitHub |
+| everything else: photos, video, archives, saves, larger text | encrypted on your computer, attached to releases of the home repository in pieces of 1 GiB |
+| a repository with work GitHub lacks | its files as above, plus its history as an encrypted git bundle |
+| a repository GitHub has in full | not copied: `git clone` is written down |
+| installers, images, models, Steam games | not copied: how to get each again is written down |
+
+`manifest/files/<computer>.jsonl` lists every file, its size and hash, and which piece holds it;
+`<computer>-again.md` lists what was not saved because it can be got again. Text stops going into the repository at three
+quarters of its size budget (`lifestream repo-size`) and is encrypted instead.
+
+**The recovery key** opens the encrypted files. It is made on the first `--yes`, kept in your system keyring, and printed
+only by `files key show`; it is never written to the repository or a log. Nothing at all is sent until you pass
+`--key-saved`. **Without the key nobody can open the encrypted files, GitHub and you included.** It is an
+[age](https://age-encryption.org) post-quantum identity, and each downloaded piece also opens with `age` 1.3 or newer.
+
+**What is never sent, encrypted or not:** private places (keys, sign-ins, passwords, and your own `sensitive = true`
+rules), AI chat transcripts, files in which the secret scanner finds something, files git is told to ignore, and build
+output. Each is named in the output. A file that changes while it is being sent waits for the next run.
+
+Marking something private later stops it being sent; what was sent before stays in the repository's history and releases.
+
+**Safety.** Before every upload and push GitHub must say the repository is private and yours. Nothing on your computer is
+deleted or changed, except that Hestia replaces its own unedited copies under `files/`. `restore` never overwrites a file
+and never writes into a hidden folder of the destination. A file you delete stays saved; `restore` brings it back unless
+you pass `--skip-deleted`.
+
+**Output.** One JSON line each, with a plain `message`: `would_save` per top folder and `would_save_history` (dry run);
+`uploaded`, `refused`, `failed`, `lost`; then `summary`. Exit code 1 when something that should be saved was not.
+
+**Limits.**
+- Nothing runs this by itself yet: run `files save --yes` to bring the copy up to date.
+- Hidden folders of the home folder (app data and many game saves), hidden folders under `~/snap`, symlinks, empty folders,
+  git submodule contents and file names that are not UTF-8 are **not** saved.
+- The scanner cannot look inside compressed files or recognise a chat saved as ordinary text.
+- A changed large file is uploaded again whole, and older pieces stay in the releases: Hestia deletes nothing there.
+- Saving a repository's history needs free disk space for a temporary copy of it; other files need at most one piece.
 
 ## The whole computer (`lifestream survey`)
 
