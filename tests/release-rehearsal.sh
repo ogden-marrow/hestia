@@ -3,6 +3,8 @@
 # install from the tarball onto a computer that has no compiler, and look inside the .deb. Scratch HOME with stand-ins
 # for every system command: it never touches a real session. (Build first: cargo build --release --locked.)
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }

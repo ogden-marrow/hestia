@@ -6,6 +6,8 @@
 # lifestream runs the engine under test and whose hestia can be made to fail its start-up check. (Build first:
 # cargo build --release --locked. tests/release-rehearsal.sh covers real programs through the same install, smoke and rollback.)
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 engine="$here/target/release/lifestream"
 [ -x "$engine" ] || { echo "build first: cargo build --release --locked" >&2; exit 2; }

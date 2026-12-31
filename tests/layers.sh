@@ -4,6 +4,8 @@
 # install or remove anything. Temp HOME only, never the real one.
 # shellcheck disable=SC2088 # a literal "~/" is what capture-paths.txt holds
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 lib="$here/packaging/libexec"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

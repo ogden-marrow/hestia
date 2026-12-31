@@ -537,3 +537,28 @@ fn what_looks_like_a_transcript() {
     assert!(!transcript_content(true, br#"{"t":1,"value":2}"#));
     assert!(!transcript_content(false, br#"{"role":"user"}"#));
 }
+
+#[test]
+fn what_the_person_marked_private_is_never_pushed() {
+    let w = world("own-rules");
+    w.put("Home/manifest/rules.toml", "[[rule]]\nsensitive = true\npath = \"code/app/private\"\n\n[[rule]]\nsensitive = true\npath = \"code/loose/diary.txt\"\n");
+    let app = w.repo("code/app");
+    w.put("code/app/a.txt", "one\n");
+    w.put("code/app/private/notes.txt", "MARK-history\n");
+    commit(&app, "first");
+    w.put("code/loose/main.py", "print(1)\n");
+    w.put("code/loose/diary.txt", "MARK-folder\n");
+    let (ok, events) = w.push();
+    assert!(ok, "{events:?}");
+    assert_eq!(w.bares().len(), 2, "{events:?}");
+    for bare in w.bares() {
+        assert!(!everything_in(&bare).contains("MARK-"), "{events:?}");
+    }
+    assert_eq!(event(&events, "code/app")["history"].as_bool(), Some(false), "the history holds it, so none is sent");
+
+    // rules that cannot be read: nothing is sent, rather than guessing that nothing is private
+    w.put("Home/manifest/rules.toml", "[[rule");
+    w.put("code/loose/main.py", "print(2)\n");
+    let (ok, events) = w.push();
+    assert!(!ok && events.iter().any(|e| e["message"].as_str().is_some_and(|m| m.contains("could not be read"))), "{events:?}");
+}

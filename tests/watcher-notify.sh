@@ -5,6 +5,8 @@
 # real watcher run that really fails (a commit that cannot be signed). Never touches the real HOME or any real repository.
 # shellcheck disable=SC2088 # a literal "~/" is what capture-paths.txt holds
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 w="$here/packaging/libexec/watch.sh"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

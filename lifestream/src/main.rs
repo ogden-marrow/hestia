@@ -366,6 +366,75 @@ enum FilesCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Keep everything that would be lost with this drive in your private home repository: text files as they are, the
+    /// rest encrypted on this computer. A dry run unless --yes.
+    Save {
+        /// the home folder to look at (default $HOME)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// the data folder that holds hestia/ (default $XDG_DATA_HOME or ~/.local/share; with --home, inside it)
+        #[arg(long)]
+        share: Option<PathBuf>,
+        /// for the dry run: your GitHub user name, as in `plan`
+        #[arg(long)]
+        me: Option<String>,
+        /// send; without this nothing is created or sent
+        #[arg(long)]
+        yes: bool,
+        /// you saved a copy of the recovery key (`files key show`); needed before the first upload
+        #[arg(long)]
+        key_saved: bool,
+    },
+    /// Bring back what `files save` sent. A dry run unless --yes. A file that is already there is never replaced.
+    Restore {
+        /// the folder to restore into (default: your home folder)
+        #[arg(long)]
+        to: Option<PathBuf>,
+        /// only this file or folder (from the home folder)
+        #[arg(long)]
+        path: Option<String>,
+        /// which computer's files, when several are saved
+        #[arg(long)]
+        from: Option<String>,
+        /// leave out files that had been deleted when last saved
+        #[arg(long)]
+        skip_deleted: bool,
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        share: Option<PathBuf>,
+        /// read the recovery key from standard input instead of the keyring
+        #[arg(long)]
+        key_stdin: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Check that what `files save` sent is there.
+    Verify {
+        /// also download every piece, open it and check every file in it
+        #[arg(long)]
+        full: bool,
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        share: Option<PathBuf>,
+        /// read the recovery key from standard input instead of the keyring
+        #[arg(long)]
+        key_stdin: bool,
+    },
+    /// The recovery key that opens your encrypted files.
+    Key {
+        #[command(subcommand)]
+        cmd: KeyCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyCmd {
+    /// Print the key, to write down or keep in a password manager
+    Show,
+    /// Put a key you saved into this computer's keyring (read from standard input); never replaces another one
+    Use,
 }
 
 #[derive(Subcommand)]
@@ -618,6 +687,29 @@ fn main() {
 }
 
 /// Where GitHub is and the token from the keyring; without both, one "failed" event and exit 1.
+fn home_or_env(home: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    home.or_else(|| std::env::var_os("HOME").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("no home folder"))
+}
+
+fn stdin_text() -> anyhow::Result<String> {
+    Ok(std::io::read_to_string(std::io::stdin())?)
+}
+
+/// What `files save`, `restore` and `verify` share: the sign-in, this computer's name and the data folder.
+fn files_run(out: &mut std::io::Stdout, share: Option<PathBuf>, run: impl FnOnce(&mut std::io::Stdout, &lifestream::save::Ctx) -> bool) -> anyhow::Result<()> {
+    let data = lifestream::backup::dir_of(share)?;
+    let (ep, token) = signed_in(out);
+    let exe = std::env::current_exe()?;
+    // the watcher's own lock, so the two never commit at once
+    let lock = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from).join("hestia-watch.lock");
+    let machine = lifestream::save::machine_name();
+    let ctx = lifestream::save::Ctx { token: &token, ep: &ep, git_base: "https://github.com", exe: &exe, data: &data, key: &lifestream::auth::RecoveryKey, machine: &machine, piece: lifestream::save::PIECE, lock: &lock };
+    if !run(out, &ctx) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn signed_in(out: &mut std::io::Stdout) -> (lifestream::auth::Endpoints, String) {
     use lifestream::auth::{self, Store};
     let ep = match auth::Endpoints::from_env() {
@@ -689,6 +781,34 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Files { cmd: FilesCmd::Save { home, share, me, yes, key_saved } } => {
+            let mut out = std::io::stdout();
+            if !yes {
+                return lifestream::save::dry_run(&mut out, &home_or_env(home)?, me.as_deref());
+            }
+            let share = share.or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+            let home = home_or_env(home)?;
+            files_run(&mut out, share, |out, c| lifestream::save::save(out, c, &home, key_saved))
+        }
+        Cmd::Files { cmd: FilesCmd::Restore { to, path, from, skip_deleted, home, share, key_stdin, yes } } => {
+            let mut out = std::io::stdout();
+            let share = share.or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+            let home = home_or_env(home)?;
+            let o = lifestream::restore::Options { to: to.unwrap_or_else(|| home.clone()), only: path, from, skip_deleted, yes };
+            let key = key_stdin.then(stdin_text).transpose()?;
+            files_run(&mut out, share, |out, c| lifestream::restore::restore(out, c, &home, &o, key.as_deref()))
+        }
+        Cmd::Files { cmd: FilesCmd::Verify { full, home, share, key_stdin } } => {
+            let mut out = std::io::stdout();
+            let share = share.or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+            let home = home_or_env(home)?;
+            let key = key_stdin.then(stdin_text).transpose()?;
+            files_run(&mut out, share, |out, c| lifestream::restore::verify(out, c, &home, full, key.as_deref()))
+        }
+        Cmd::Files { cmd: FilesCmd::Key { cmd } } => match cmd {
+            KeyCmd::Show => lifestream::save::key_show(&mut std::io::stdout(), &lifestream::auth::RecoveryKey),
+            KeyCmd::Use => lifestream::save::key_use(&mut std::io::stdout(), &lifestream::auth::RecoveryKey, &stdin_text()?),
+        },
         Cmd::Survey { home, share, limit, seconds } => lifestream::survey::cmd(home, share, limit, seconds),
         Cmd::Describe { write, repo, home, share, seconds } => lifestream::describe::cmd(write, repo, home, share, seconds),
         Cmd::Feed { since, limit, before, filter, view, manifest, out } => lifestream::feed::cmd_feed(since, before, filter, view, limit, manifest, &stream_dir(out)?),

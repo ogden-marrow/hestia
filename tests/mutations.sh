@@ -4,10 +4,15 @@
 # test that should notice, and expects it to FAIL. A mutation that survives means a protection is not really tested.
 # Not part of CI (it rebuilds a few times). Run it before a release or after touching a protection:  bash tests/mutations.sh
 set -uo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-W="$(mktemp -d)"; trap 'git -C "$here" worktree remove --force "$W" >/dev/null 2>&1; rm -rf "$W"' EXIT
+W="$(mktemp -d)"; trap 'git -C "$here" worktree remove --force "$W" >/dev/null 2>&1; rm -rf "$W" "$W.home"' EXIT
 git -C "$here" worktree add --detach -q "$W" HEAD || exit 2   # the committed state: commit before you run this
 cd "$W" || exit 2
+# the tests run with a HOME of their own; the toolchain and the build folder stay where they are
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" MUTATION_TARGET="${MUTATION_TARGET:-$HOME/.cache/hestia-mutations-target}"
+export HOME="$W.home"; mkdir -p "$HOME"
 export CARGO_TARGET_DIR="${MUTATION_TARGET:-$HOME/.cache/hestia-mutations-target}"
 echo "building a baseline (the first run compiles everything)..." >&2
 cargo build --release -p lifestream -p hestia-tray >/dev/null 2>&1 || { echo "baseline does not build" >&2; exit 2; }

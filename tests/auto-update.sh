@@ -4,6 +4,8 @@
 # checkout or any home repository, and never asks GitHub anything. Stubbed builds as in tests/update.sh.
 # (Build first: cargo build --release --locked.)
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 engine="$here/target/release/lifestream"
 [ -x "$engine" ] || { echo "build first: cargo build --release --locked" >&2; exit 2; }

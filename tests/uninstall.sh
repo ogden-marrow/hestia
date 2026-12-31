@@ -4,6 +4,8 @@
 # characters that could change a systemd unit. Runs in a scratch HOME with stand-ins for every system command, so it can
 # never touch the real session (no real systemctl, pkill or gsettings is ever called).
 set -euo pipefail
+# shellcheck source=tests/no-sign-in.sh
+. "$(dirname "${BASH_SOURCE[0]}")/no-sign-in.sh"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share" PREFIX="$T/home/.local"

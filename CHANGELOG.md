@@ -4,6 +4,9 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+- **All your files, kept in your private home repository** (engine, #362): `lifestream files save` puts your text files into the repository where you can browse them, and encrypts everything else on your computer before attaching it to the repository's releases. Git repositories GitHub already has are not copied, and what can be downloaded again is written down. It first makes a recovery key and sends nothing until you have saved a copy: without it the encrypted files cannot be opened. `files restore` brings everything back without overwriting anything, and `files verify` checks it is all there. A dry run unless `--yes`. Private places, secrets, chats and ignored files are never sent.
+- **Fixed:** `files push` now keeps what you marked private in your own rules; `files plan` no longer treats `~/snap` (what your snap apps saved) as something you can download again.
+
 - **Your whole computer, described in your home repository** (`lifestream describe`): pages under `machines/<computer name>/` to browse on GitHub: hardware and system, the drive from `/`, installed software, Steam games, your home folder area by area, every project with its README title, last change, size, where it is saved and how to get it back, what can be downloaded again, and what was not looked into. Only names, sizes, dates and README titles; private places are never opened; files are never listed one by one. The watcher refreshes it at most once a day, when the computer is quiet, and an unchanged computer makes no commit. Set `HESTIA_DESCRIBE=0` to turn it off. No screen yet.
 - **Fewer false alarms when saving your projects:** ordinary source code is no longer taken for a secret, and a repository GitHub already has is not copied just because it was built.
 

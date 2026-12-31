@@ -18,6 +18,8 @@ macro_rules! secret_value { () => { r#"[^\s"'$(){}<>\[\]\\`/~.][^\s"'$(){}<>\[\]
 const RULES: &[(&str, &str)] = &[
     ("private key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"),
     ("github token", r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
+    // the recovery key of `files save`, or any other age key: a copy kept among the files must never be sent with them
+    ("age secret key", r"(?i)AGE-SECRET-KEY-(?:PQ-)?1[0-9a-z]{50,}"),
     ("github fine-grained token", r"\bgithub_pat_[A-Za-z0-9_]{30,}"),
     ("anthropic key", r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
     ("openai-style key", r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}"),
@@ -187,7 +189,12 @@ pub fn scan_git(repo: &std::path::Path, scope: Scope) -> anyhow::Result<Vec<(Str
     for line in out.stdout.split(|b| *b == b'\n') {
         if left > 0 && line.starts_with(b"+") { added.extend_from_slice(&line[1..]); added.push(b'\n'); left -= 1; }
         else if let Some(h) = line.strip_prefix(b"@@ ") { left = added_in(h); }
-        else if let Some(f) = line.strip_prefix(b"+++ b/") { flush(&file, &mut added, &mut found); file = String::from_utf8_lossy(f).into_owned(); }
+        // git ends a name that has a space with a tab, and quotes one with a quote in it: the name decides how code is read
+        else if let Some(f) = line.strip_prefix(b"+++ b/").or_else(|| line.strip_prefix(b"+++ \"b/")) {
+            flush(&file, &mut added, &mut found);
+            let f = f.strip_suffix(b"\t").unwrap_or(f);
+            file = String::from_utf8_lossy(f.strip_suffix(b"\"").unwrap_or(f)).into_owned();
+        }
     }
     flush(&file, &mut added, &mut found);
     Ok(found)
