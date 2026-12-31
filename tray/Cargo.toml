@@ -6,7 +6,7 @@ license = "MIT"
 description = "Menu bar icon for Hestia (Linux StatusNotifierItem; macOS will use Rune's Tray)"
 
 [dependencies]
-ksni = { version = "0.3", features = ["blocking"] }
+ksni = { version = "0.4", features = ["blocking"] }
 lifestream = { path = "../lifestream" }
 
 [dev-dependencies]
