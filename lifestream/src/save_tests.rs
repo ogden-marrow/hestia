@@ -173,6 +173,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .arg(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // other tests set these for the whole process: who commits is said here
+        .env_remove("GIT_AUTHOR_NAME").env_remove("GIT_AUTHOR_EMAIL").env_remove("GIT_COMMITTER_NAME").env_remove("GIT_COMMITTER_EMAIL")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
         .args(args)
         .output()
@@ -442,7 +444,7 @@ fn a_dry_run_asks_nothing_and_creates_nothing() {
     w.put("Downloads/bigger.iso", &binary("MARK-skipped-iso", 20_000));
     let before = fingerprint(&w.root);
     let mut out = Vec::new();
-    dry_run(&mut out, &w.home, Some("ada")).unwrap();
+    dry_run(&mut out, &w.home, Some("ada"), None).unwrap();
     let e = w.checked(out);
     assert_eq!(fingerprint(&w.root), before, "a dry run wrote something");
     assert!(w.hub.lock().unwrap().requests.is_empty() && w.asked() == 0);
@@ -1077,4 +1079,177 @@ fn a_list_from_github_cannot_write_outside_or_into_hidden_places() {
     for none in ["escaped.txt", "escaped-chat.txt", "back/.bashrc", "back/abs.txt", "back/abs-chat.txt", "back/.ssh", "back/Restored AI chats/ssh", "back/Documents/.git", "elsewhere/escaped.txt", "back/made/.git"] {
         assert!(!w.root.join(none).exists(), "{none}");
     }
+}
+
+/// The history lines of a dry run's list, by repository.
+fn histories(w: &World) -> BTreeMap<String, Vec<String>> {
+    let list = w.root.join("list.txt");
+    let _ = fs::remove_file(&list);
+    dry_run(&mut Vec::new(), &w.home, Some("ada"), Some(&list)).unwrap();
+    fs::read_to_string(list).unwrap().lines().filter(|l| l.starts_with("history")).map(|l| {
+        let mut f = l.split('\t').skip(2);
+        let path = f.next().unwrap().to_string();
+        (path, f.next().unwrap_or("").split_whitespace().map(str::to_string).collect())
+    }).collect()
+}
+
+#[test]
+fn what_came_from_the_remote_or_was_merged_there_is_not_unsent_work() {
+    let w = world("fetched");
+    let lines = |marks: &[(usize, &str)]| -> Vec<u8> {
+        let mut all: Vec<String> = (0..40).map(|i| format!("line {i}")).collect();
+        marks.iter().for_each(|(i, m)| all[*i] = m.to_string());
+        (all.join("\n") + "\n").into_bytes()
+    };
+    let app = cloned(&w, "app", &[("one.txt", &lines(&[])), ("two.txt", &lines(&[]))]);
+    let bare = format!("file://{}", w.root.join("git/ada/app.git").display());
+
+    // their tags, on commits no branch of the remote holds
+    let upstream = w.root.join("upstream");
+    git(&w.root, &["clone", "-q", &bare, upstream.to_str().unwrap()]);
+    let them = ["-c", "user.name=them", "-c", "user.email=them@example.invalid"];
+    let theirs = |args: &[&str]| git(&upstream, &[&them[..], args].concat());
+    theirs(&["checkout", "-q", "-b", "release"]);
+    fs::write(upstream.join("release.txt"), "their release\n").unwrap();
+    theirs(&["add", "-A"]);
+    theirs(&["commit", "-qm", "release"]);
+    theirs(&["tag", "v0.9"]);
+    theirs(&["tag", "-a", "-m", "one", "v1.0"]);
+    theirs(&["push", "-q", "origin", "v0.9", "v1.0"]);
+    git(&app, &["fetch", "-q", &bare, "refs/tags/*:refs/tags/*"]);
+
+    // squash-merged, and the same lines rewritten on the remote afterwards
+    git(&app, &["checkout", "-q", "-b", "done"]);
+    w.put("code/app/one.txt", &lines(&[(5, "feature")]));
+    commit(&app, "step");
+    w.put("code/app/one.txt", &lines(&[(5, "feature"), (6, "finished")]));
+    commit(&app, "step two");
+    git(&app, &["checkout", "-q", "main"]);
+    git(&app, &["merge", "-q", "--squash", "done"]);
+    git(&app, &["commit", "-qm", "done, squashed"]);
+    w.put("code/app/one.txt", &lines(&[(5, "rewritten"), (6, "again")]));
+    commit(&app, "later");
+    sent(&w, &app, "app", "main");
+    // squash-merged onto a file that had already moved on elsewhere, then rewritten
+    git(&app, &["checkout", "-q", "-b", "done-too", "main"]);
+    w.put("code/app/two.txt", &lines(&[(30, "another feature")]));
+    commit(&app, "feature two");
+    git(&app, &["checkout", "-q", "main"]);
+    w.put("code/app/two.txt", &lines(&[(2, "moved on")]));
+    commit(&app, "unrelated");
+    git(&app, &["merge", "-q", "--squash", "done-too"]);
+    git(&app, &["commit", "-qm", "two, squashed"]);
+    w.put("code/app/two.txt", &lines(&[(2, "moved on"), (30, "rewritten since")]));
+    commit(&app, "later still");
+    sent(&w, &app, "app", "main");
+    assert_eq!(histories(&w), BTreeMap::new(), "nothing here is unsent");
+
+    // the person's own note on a commit of theirs
+    git(&app, &["tag", "-a", "-m", "why", "noted", "v0.9"]);
+    assert_eq!(histories(&w), BTreeMap::from([("code/app".to_string(), vec!["noted".to_string()])]));
+    git(&app, &["tag", "-d", "noted"]);
+
+    // a branch that has one thing more than what was merged, and a tag on work of one's own
+    git(&app, &["checkout", "-q", "-b", "more", "done"]);
+    w.put("code/app/extra.txt", b"only here\n");
+    commit(&app, "not merged");
+    git(&app, &["tag", "mine"]);
+    // their commit with one of the person's under it is the person's work too
+    git(&app, &["checkout", "-q", "-b", "both", "main"]);
+    w.put("code/app/mine.txt", b"mine\n");
+    commit(&app, "mine");
+    git(&app, &["checkout", "-q", "main"]);
+    theirs(&["fetch", "-q", app.to_str().unwrap(), "both"]);
+    theirs(&["checkout", "-q", "-B", "both", "FETCH_HEAD"]);
+    fs::write(upstream.join("theirs.txt"), "theirs\n").unwrap();
+    theirs(&["add", "-A"]);
+    theirs(&["commit", "-qm", "on top"]);
+    git(&app, &["fetch", "-q", upstream.to_str().unwrap(), "+both:both"]);
+    assert_eq!(histories(&w), BTreeMap::from([("code/app".to_string(), vec!["both".to_string(), "more".to_string(), "mine".to_string()])]));
+}
+
+#[test]
+fn game_saves_are_saved_encrypted_and_mods_and_windows_files_are_left() {
+    let w = world("games");
+    let prefix = "SteamLibrary/steamapps/compatdata/7/pfx";
+    let hidden = ".local/share/Steam/steamapps/compatdata/9/pfx";
+    let saves: Vec<(String, Vec<u8>)> = vec![
+        (format!("{prefix}/drive_c/users/steamuser/AppData/Roaming/Game/slot.sl2"), binary("MARK-save-visible", 5000)),
+        (format!("{prefix}/drive_c/users/steamuser/Documents/Game/settings.ini"), b"MARK-save-settings=1\n".to_vec()),
+        (format!("{hidden}/drive_c/users/steamuser/AppData/LocalLow/Maker/Game/progress.json"), b"{\"MARK-save-hidden\":3}\n".to_vec()),
+        (".local/share/Steam/userdata/1/9/remote/a.bin".to_string(), binary("MARK-save-cloud", 300)),
+        (".config/unity3d/Maker/Game/prefs".to_string(), b"MARK-save-native\n".to_vec()),
+        ("Downloads/BigMod/saves/quick.sav".to_string(), b"MARK-save-in-mod\n".to_vec()),
+    ];
+    for (rel, data) in &saves {
+        w.put(rel, data);
+    }
+    for p in [prefix, hidden] {
+        w.put(&format!("{p}/system.reg"), b"MARK-gone-registry\n");
+        w.put(&format!("{p}/drive_c/windows/system32/a.dll"), &binary("MARK-gone-windows", 9000));
+        w.put(&format!("{p}/drive_c/users/steamuser/AppData/Local/Game/d3d.log"), b"MARK-gone-log\n");
+        w.put(&format!("{p}/drive_c/users/steamuser/AppData/Local/EpicGamesLauncher/Saved/Config/x.ini"), b"MARK-gone-launcher\n");
+    }
+    w.put("SteamLibrary/steamapps/compatdata/7/version", b"MARK-gone-version\n");
+    w.put(".local/share/Steam/config/loginusers.vdf", b"MARK-gone-users\n");
+    w.put(".local/share/Steam/userdata/1/config/localconfig.vdf", b"MARK-gone-localconfig\n");
+    w.put(".config/unity3d/Maker/Game/session.json", b"{\"refresh_token\": \"MARK-gone-token-in-file\"}\n");
+    // an unpacked mod
+    for (rel, n) in [("msg/menu.dcx", 40_000), ("sound/a.fsb", 30_000), ("sound/b.fsb", 20_000)] {
+        w.put(&format!("Downloads/BigMod/{rel}"), &binary("MARK-gone-mod", n));
+    }
+    w.put("Downloads/BigMod/loader.dll", &binary("MARK-gone-mod-dll", 900));
+    w.put("Downloads/BigMod/readme.txt", b"MARK-gone-readme\n");
+    // the person's own game-looking work is kept
+    for rel in ["a.dds", "b.dds", "c.dds", "art.psd"] {
+        w.put(&format!("Downloads/skin/{rel}"), &binary("MARK-skin", 500));
+    }
+
+    let list = w.root.join("list.txt");
+    let mut out = Vec::new();
+    dry_run(&mut out, &w.home, Some("ada"), Some(&list)).unwrap();
+    let e = w.checked(out);
+    let games = e.iter().find(|x| x["event"] == "would_save" && x["path"] == GAMES).unwrap();
+    assert!(games["encrypted"] == 3 && games["repository"] == 0 && games["message"].as_str().unwrap().contains("3 files (3"), "{games}");
+    assert!(said(&e, "Every file is listed in"), "{e:?}");
+    let listed = fs::read_to_string(&list).unwrap();
+    for (rel, data) in &saves {
+        assert!(listed.lines().any(|l| l == format!("encrypted\t{}\t{rel}", data.len())), "{rel}\n{listed}");
+    }
+    assert!(listed.contains("never sent\t0\t.config/unity3d/Maker/Game/session.json\tit holds a sign-in"), "{listed}");
+    assert!(listed.lines().any(|l| l.starts_with("not saved\t") && l.contains("\tDownloads/BigMod\t")), "{listed}");
+    assert!(!listed.contains("MARK-"), "{listed}");
+    // the list never writes over a file
+    let err = dry_run(&mut Vec::new(), &w.home, Some("ada"), Some(&list)).unwrap_err();
+    assert!(format!("{err:#}").contains("not written over"), "{err:#}");
+
+    fill_home(&w);
+    w.ready();
+    let (ok, e) = w.save();
+    assert!(ok, "{e:?}");
+    let (pushed, opened) = (w.pushed(), w.opened());
+    let index = w.index();
+    for (rel, data) in &saves {
+        assert!(index.files[rel].git.is_none(), "{rel} lies readable");
+        let mark = String::from_utf8_lossy(data).split(['"', '=', '\n']).find(|p| p.starts_with("MARK-save")).map(str::to_string);
+        if let Some(mark) = mark {
+            assert!(!has(&pushed, &mark), "{mark} lies readable");
+        }
+    }
+    for gone in ["MARK-gone-registry", "MARK-gone-windows", "MARK-gone-log", "MARK-gone-launcher", "MARK-gone-version", "MARK-gone-users", "MARK-gone-localconfig", "MARK-gone-token-in-file", "MARK-gone-mod", "MARK-gone-readme"] {
+        assert!(!has(&pushed, gone) && !has(&opened, gone), "{gone} was sent");
+    }
+
+    let (ok, e) = w.restore("back", true, false);
+    assert!(ok, "{e:?}");
+    let back = w.root.join("back");
+    for (rel, data) in &saves {
+        // what came out of a hidden folder goes in plain sight, never back into one
+        let at = match rel.strip_prefix('.') {
+            Some(rest) => back.join("Restored game saves").join(rest),
+            None => back.join(rel),
+        };
+        assert_eq!(&fs::read(&at).unwrap(), data, "{rel}");
+    }
+    assert!(!back.join(".local").exists() && !back.join(".config/unity3d").exists());
 }

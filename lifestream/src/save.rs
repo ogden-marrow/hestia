@@ -23,21 +23,25 @@ use crate::push::{self, Work};
 use crate::unsent::{self, Look as Repository, Unsaved};
 pub use crate::vault::PIECE;
 use crate::vault::{self, hex, http, sha256, FileEntry, HistoryEntry, Hub, Index, Key, Part, PieceEntry, PieceWriter, Repo, COPIES, INDEX_DIR, KEY_FILE, PUBLIC_FILE};
+use crate::saves;
+use crate::scratch::Scratch;
 use crate::worth::{self, Left};
 use crate::files::{From, Kind};
 use crate::{coverage, files, reposize, secrets};
 use age::secrecy::ExposeSecret;
 use anyhow::{anyhow, bail, Context, Result};
+use rayon::prelude::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+const SIGN_IN: &str = "it holds a sign-in";
 /// Text files up to this size go into the repository as they are.
 const TEXT_MAX: u64 = 1 << 20;
 const CHUNK: usize = 1 << 20;
@@ -85,6 +89,8 @@ struct Source {
     chat: bool,
     /// part of a repository that has its own place: never moved to the chats
     stays: bool,
+    /// a saved game or a game's settings: only ever sent encrypted
+    save: bool,
     /// a change in a repository that is otherwise cloned again
     repo: Option<String>,
 }
@@ -100,6 +106,8 @@ struct Gathered {
     /// folders and repositories that could not be read: what was saved from them before is left as it is
     unread: Vec<String>,
     unreadable_names: u64,
+    /// Steam libraries whose saves are out of reach
+    outside: Vec<String>,
 }
 
 fn split0(b: &[u8]) -> impl Iterator<Item = String> + '_ {
@@ -122,18 +130,17 @@ fn unignored(home: &Path, loose: Vec<String>) -> Result<Vec<String>> {
             out.extend(rels);
             continue;
         }
-        let scratch = std::env::temp_dir().join(format!("hestia-ignore-{}", vault::random_name()?));
-        fs::DirBuilder::new().mode(0o700).create(&scratch)?;
+        let folder = Scratch::new("ignore")?;
+        let scratch = folder.path();
         let kept = (|| -> Result<HashSet<String>> {
             let mut init = vault::plain_git();
-            init.arg("--git-dir").arg(&scratch).args(["init", "-q", "--bare", "--template="]);
+            init.arg("--git-dir").arg(scratch).args(["init", "-q", "--bare", "--template="]);
             vault::run(init, b"")?;
             let dir = home.join(&top);
             let mut c = vault::plain_git();
-            c.arg("-C").arg(&dir).arg("--git-dir").arg(&scratch).arg("--work-tree").arg(&dir).args(["-c", "core.bare=false", "ls-files", "-z", "--others", "--exclude-standard"]);
+            c.arg("-C").arg(&dir).arg("--git-dir").arg(scratch).arg("--work-tree").arg(&dir).args(["-c", "core.bare=false", "ls-files", "-z", "--others", "--exclude-standard"]);
             Ok(split0(&vault::run(c, b"")?).map(|p| format!("{top}/{p}")).collect())
         })();
-        let _ = fs::remove_dir_all(&scratch);
         let kept = kept?;
         out.extend(rels.into_iter().filter(|r| kept.contains(r) || crate::looks_secret(r.rsplit('/').next().unwrap_or(r)) || worth::is_chat(r, b"")));
     }
@@ -145,7 +152,7 @@ fn source(home: &Path, dev: u64, rel: &str) -> Option<Source> {
     let full = home.join(rel);
     let m = fs::symlink_metadata(&full).ok()?;
     let straight = fs::canonicalize(full.parent()?).ok()? == full.parent()?;
-    (m.is_file() && m.dev() == dev && straight).then(|| Source { rel: rel.to_string(), size: m.len(), mtime: m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec()), exec: m.mode() & 0o111 != 0, chat: false, stays: false, repo: None })
+    (m.is_file() && m.dev() == dev && straight).then(|| Source { rel: rel.to_string(), size: m.len(), mtime: m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec()), exec: m.mode() & 0o111 != 0, chat: false, stays: false, save: false, repo: None })
 }
 
 /// The files of the home repository that git does not already keep there.
@@ -170,7 +177,7 @@ fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
     let kept = |rel: &str| coverage::covered_by(&keep, rel);
     let listing = files::listing(home, me)?;
     let home_repo = files::home_repo_rel(home);
-    let mut g = Gathered { sources: vec![], repos: vec![], again: BTreeMap::new(), refused: BTreeMap::new(), unread: listing.unread, unreadable_names: listing.unreadable_names };
+    let mut g = Gathered { sources: vec![], repos: vec![], again: BTreeMap::new(), refused: BTreeMap::new(), unread: listing.unread, unreadable_names: listing.unreadable_names, outside: saves::outside_libraries(home) };
     for (rel, _) in listing.withheld {
         g.refused.insert(rel.clone(), worth::never(&rel, &mine).unwrap_or(worth::PRIVATE));
     }
@@ -178,6 +185,7 @@ fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
     // path to (a chat, stays in its repository)
     let mut rels: BTreeMap<String, (bool, bool)> = BTreeMap::new();
     let left = |bytes: u64, how: String| Left { bytes, how };
+    let mut repos: Vec<(String, u64, bool)> = Vec::new();
     for item in listing.items {
         let path = item.path;
         match (item.from, item.kind) {
@@ -189,20 +197,7 @@ fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
             }
             (From::Repo, _) => {
                 let overlaps = keep.iter().any(|k| coverage::covered_by(std::slice::from_ref(&path), k) || coverage::covered_by(std::slice::from_ref(k), &path));
-                // one repository git cannot read does not stop the rest
-                match unsent::look(home, &path, &mine, scratch, overlaps) {
-                    Ok(Repository::Clean { url, again, chats }) => {
-                        rels.extend(chats.into_iter().map(|p| (format!("{path}/{p}"), (true, false))));
-                        g.again.extend(again.into_iter().map(|(p, size, how)| (format!("{path}/{p}"), left(size, how))));
-                        g.again.insert(path, left(item.bytes, format!("git clone {url}")));
-                    }
-                    Ok(Repository::Save(u)) => {
-                        g.unreadable_names += u.unreadable_names;
-                        g.again.extend(u.again.iter().map(|(p, size, how)| (format!("{path}/{p}"), left(*size, how.clone()))));
-                        g.repos.push((path, *u));
-                    }
-                    Err(_) => g.unread.push(path),
-                }
+                repos.push((path, item.bytes, overlaps));
             }
             (From::File(_), Kind::Download) => {
                 g.again.insert(path, left(item.bytes, item.why));
@@ -217,10 +212,41 @@ fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
             _ => {}
         }
     }
+    // git is asked about several repositories at once: most of the time is spent waiting for it
+    let looked: Vec<_> = repos.par_iter().enumerate().map(|(i, (path, _, overlaps))| {
+        let scratch = scratch.join(i.to_string());
+        let answer = unsent::look(home, path, me, &mine, &scratch, *overlaps);
+        let _ = fs::remove_dir_all(&scratch);
+        answer
+    }).collect();
+    for ((path, bytes, _), answer) in repos.into_iter().zip(looked) {
+        // one repository git cannot read does not stop the rest
+        match answer {
+            Ok(Repository::Clean { url, again, chats }) => {
+                rels.extend(chats.into_iter().map(|p| (format!("{path}/{p}"), (true, false))));
+                g.again.extend(again.into_iter().map(|(p, size, how)| (format!("{path}/{p}"), left(size, how))));
+                g.again.insert(path, left(bytes, format!("git clone {url}")));
+            }
+            Ok(Repository::Save(u)) => {
+                g.unreadable_names += u.unreadable_names;
+                g.again.extend(u.again.iter().map(|(p, size, how)| (format!("{path}/{p}"), left(*size, how.clone()))));
+                g.repos.push((path, *u));
+            }
+            Err(_) => g.unread.push(path),
+        }
+    }
     let (loose, downloads) = worth::sort_out(home, unignored(home, loose)?, &kept);
     g.again.extend(downloads);
     for rel in loose {
         rels.entry(rel).or_insert((false, false));
+    }
+    // saved games: those in hidden folders, and those of Wine prefixes and Steam in plain sight
+    let (hidden, unread) = saves::hidden(home, &mine);
+    g.unread.extend(unread);
+    let games: BTreeSet<String> = hidden.into_iter().chain(listing.saves).collect();
+    g.again.extend(listing.rebuilt.into_iter().map(|(p, size)| (p, left(size, "Only its saves and settings are kept: Steam or Wine makes the rest again".into()))));
+    for rel in &games {
+        rels.entry(rel.clone()).or_insert((false, false));
     }
     let (chats, unread) = worth::assistant_chats(home, &mine);
     g.unread.extend(unread);
@@ -247,6 +273,14 @@ fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
             g.refused.insert(rel, why);
         } else if let Some(mut s) = source(home, dev, &rel) {
             (s.chat, s.stays) = (chat, stays);
+            s.save = !chat && (games.contains(&rel) || saves::save_file(&rel) || saves::prefix_of(&rel).is_some());
+            // a game's file is never taken for a chat and restored elsewhere
+            s.stays |= s.save;
+            // a game's settings can hold a launcher's sign-in, which is never taken
+            if games.contains(&rel) && s.size <= TEXT_MAX && fs::read(home.join(&rel)).is_ok_and(|t| !t.contains(&0) && saves::holds_sign_in(&t)) {
+                g.refused.insert(rel, SIGN_IN);
+                continue;
+            }
             // the deepest repository it is inside
             s.repo = partial.iter().filter(|r| !chat && rel.strip_prefix(**r).is_some_and(|x| x.starts_with('/'))).max_by_key(|r| r.len()).map(|r| r.to_string());
             g.sources.push(s);
@@ -314,7 +348,7 @@ impl Look {
 
     /// May this small text file lie readable in the repository?
     fn may_be_plain(&self, s: &Source, chat: bool) -> bool {
-        self.text(s.size) && !chat && !self.secret && !worth::private_looking(&s.rel) && !worth::says_password(&s.rel, &self.head)
+        self.text(s.size) && !chat && !s.save && !self.secret && !worth::private_looking(&s.rel) && !worth::says_password(&s.rel, &self.head)
     }
 }
 
@@ -378,14 +412,26 @@ fn biggest_first(again: &BTreeMap<String, Left>) -> Vec<(&String, &Left)> {
     all
 }
 
-/// What `--yes` would do. No network, and nothing is created, here or on GitHub.
-pub fn dry_run(out: &mut dyn Write, home: &Path, me: Option<&str>) -> Result<()> {
+/// What `--yes` would do. No network, and nothing is created, here or on GitHub, but the list when one is asked for:
+/// a new file naming everything that would be sent, and everything that would not.
+pub fn dry_run(out: &mut dyn Write, home: &Path, me: Option<&str>, list: Option<&Path>) -> Result<()> {
     let home = fs::canonicalize(home).context("cannot find the home folder")?;
-    let scratch = std::env::temp_dir().join(format!("hestia-look-{}", vault::random_name()?));
-    fs::DirBuilder::new().mode(0o700).create(&scratch)?;
-    let g = gather(&home, me, &scratch.join("repo"));
-    let _ = fs::remove_dir_all(&scratch);
-    let g = g?;
+    // said before the long look, not after it
+    let unusable = |p: &Path| format!("cannot make the list {} (a file that is there is not written over)", p.display());
+    if let Some(p) = list {
+        if fs::symlink_metadata(p).is_ok() || !p.parent().is_none_or(|d| d.as_os_str().is_empty() || d.is_dir()) {
+            bail!(unusable(p));
+        }
+    }
+    let g = {
+        let scratch = Scratch::new("look")?;
+        gather(&home, me, &scratch.path().join("repo"))
+    }?;
+    // made after the look, so that it does not list itself
+    let mut listed = match list {
+        Some(p) => Some((p, std::io::BufWriter::new(fs::File::options().write(true).create_new(true).mode(0o600).open(p).with_context(|| unusable(p))?))),
+        None => None,
+    };
     let dir = files::home_repo(&home);
     let repo = Repo(dir.clone());
     let there = dir.join(".git").exists();
@@ -393,65 +439,108 @@ pub fn dry_run(out: &mut dyn Write, home: &Path, me: Option<&str>) -> Result<()>
     let mut saved = if there { repo.indexes()? } else { BTreeMap::new() };
     let index = saved.remove(&machine_name()).unwrap_or_default();
     let mut left = room(&home, &dir);
+    let old = |s: &Source| index.files.get(&s.rel).is_some_and(|old| unchanged(old, s));
+    // small files are looked at; large ones only when they are sent
+    let looks: Vec<Option<Look>> = g.sources.par_iter().map(|s| (s.size <= TEXT_MAX && !old(s)).then(|| look(&home, s).ok()).flatten()).collect();
     // by top folder: (plain files, their bytes, encrypted files, their bytes)
     let mut tops: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
     let (mut same, mut chats, mut chat_bytes) = (0, 0u64, 0u64);
-    for s in &g.sources {
-        if index.files.get(&s.rel).is_some_and(|old| unchanged(old, s)) {
+    let mut each = |how: &str, size: u64, path: &str, more: &str| -> std::io::Result<()> {
+        let Some((_, w)) = listed.as_mut() else { return Ok(()) };
+        let path = path.replace(['\t', '\n', '\r'], " ");
+        writeln!(w, "{how}\t{size}\t{path}{}{}", if more.is_empty() { "" } else { "\t" }, more.replace(['\t', '\n', '\r'], " "))
+    };
+    for (s, l) in g.sources.iter().zip(&looks) {
+        if old(s) {
             same += 1;
+            each("already saved", s.size, &s.rel, "")?;
             continue;
         }
-        // small files are looked at; large ones only when they are sent
         let (mut plain, mut chat) = (false, s.chat || (!s.stays && worth::is_chat(&s.rel, b"")));
-        if s.size <= TEXT_MAX {
-            if let Ok(l) = look(&home, s) {
-                chat |= !s.stays && worth::is_chat(&s.rel, &l.head);
-                plain = l.may_be_plain(s, chat) && s.size <= left;
-            }
+        if let Some(l) = l {
+            chat |= !s.stays && worth::is_chat(&s.rel, &l.head);
+            plain = l.may_be_plain(s, chat) && s.size <= left;
         }
         if chat {
             chats += 1;
             chat_bytes += s.size;
+            each("chat, encrypted", s.size, &s.rel, "")?;
             continue;
         }
-        let t = tops.entry(s.rel.split('/').next().unwrap_or(&s.rel)).or_default();
+        // saved games are counted together, wherever their hidden folders are
+        let top = match s.save && s.rel.starts_with('.') {
+            true => GAMES,
+            false => s.rel.split('/').next().unwrap_or(&s.rel),
+        };
+        let t = tops.entry(top).or_default();
         let at = if plain { 0 } else { 2 };
         t[at] += 1;
         t[at + 1] += s.size;
         if plain {
             left -= s.size;
         }
+        each(if plain { "as it is" } else { "encrypted" }, s.size, &s.rel, "")?;
     }
     let mut sum = [0u64; 4];
     for (top, t) in &tops {
         sum.iter_mut().zip(t).for_each(|(a, b)| *a += b);
-        emit(out, json!({"event": "would_save", "path": push::shown(top), "repository": t[0], "repository_bytes": t[1], "encrypted": t[2], "encrypted_bytes": t[3],
-            "message": format!("{}: {} files as they are into the home repository, {} encrypted.", push::shown(top), t[0], t[2])}));
+        let p = push::shown(top);
+        let message = format!("{p}: {} files ({}) as they are into the home repository, {} files ({}) encrypted.", t[0], readable_size(t[1]), t[2], readable_size(t[3]));
+        emit(out, json!({"event": "would_save", "path": p, "repository": t[0], "repository_bytes": t[1], "encrypted": t[2], "encrypted_bytes": t[3], "message": message}));
     }
     if chats > 0 {
         emit(out, json!({"event": "would_save_chats", "files": chats, "bytes": chat_bytes, "message": format!("AI chats: {chats} files ({}), encrypted.", readable_size(chat_bytes))}));
     }
     for (path, u) in &g.repos {
         let p = push::shown(path);
+        let bytes: u64 = u.files.iter().filter_map(|f| fs::symlink_metadata(home.join(path).join(f)).ok()).map(|m| m.len()).sum();
+        let refs = u.refs.branches.len() + u.refs.tags.len() + u.refs.stashes.len();
         let message = match &u.url {
-            None => format!("{p} has no remote, so it is saved whole, its history encrypted."),
-            Some(url) => format!("{p}: only what its remote lacks ({} changed or new files, {} deleted, {} branches, tags or stashes); the rest comes from {url}.",
-                u.files.len(), u.deleted.len(), u.refs.branches.len() + u.refs.tags.len() + u.refs.stashes.len()),
+            None => format!("{p} has no remote, so it is saved whole ({} of files), its history encrypted.", readable_size(bytes)),
+            Some(url) => format!("{p}: only what its remote lacks ({} changed or new files ({}), {} deleted, {refs} branches, tags or stashes); the rest comes from {url}.",
+                u.files.len(), readable_size(bytes), u.deleted.len()),
         };
-        emit(out, json!({"event": "would_save_history", "path": p, "clone": u.url, "changed": u.files.len(), "deleted": u.deleted.len(), "message": message}));
+        let names: Vec<&str> = u.refs.branches.iter().chain(&u.refs.tags).map(|(n, _)| n.as_str()).collect();
+        each("history, encrypted", 0, path, &names.join(" "))?;
+        emit(out, json!({"event": "would_save_history", "path": p, "clone": u.url, "changed": u.files.len(), "changed_bytes": bytes, "deleted": u.deleted.len(), "message": message}));
     }
     let bytes: u64 = g.again.values().map(|l| l.bytes).sum();
+    for (p, l) in biggest_first(&g.again) {
+        each("not saved", l.bytes, p, &l.how)?;
+    }
+    for (p, why) in &g.refused {
+        each("never sent", 0, p, why)?;
+    }
+    for p in &g.unread {
+        each("could not be read", 0, p, "")?;
+    }
     report(out, "again", biggest_first(&g.again).into_iter().map(|(p, l)| {
         json!({"event": "again", "path": p, "bytes": l.bytes, "how": l.how, "message": format!("{p} ({}) is not saved: {}.", readable_size(l.bytes), l.how)})
     }));
     say_refused(out, &g.refused);
     say_unread(out, &g.unread);
+    say_outside(out, &g.outside);
+    if let Some((p, mut w)) = listed {
+        w.flush().context("the list could not be written")?;
+        emit(out, json!({"event": "listed", "file": p.display().to_string(), "message": format!("Every file is listed in {}.", p.display())}));
+    }
     let next = if set_up { "Run again with --yes to save." } else { "Run `lifestream files setup` once, then `lifestream files save --yes`." };
+    let see = if list.is_some() { "" } else { " To see every file, run again with --list <a new file>." };
     let keep = format!("To save something listed as not saved, add to {}:\n[[rule]]\nkeep = true\npath = \"the/path\"", dir.join("manifest/rules.toml").display());
     emit(out, json!({"event": "summary", "dry_run": true, "repository": sum[0], "repository_bytes": sum[1], "encrypted": sum[2], "encrypted_bytes": sum[3], "chats": chats, "unchanged": same,
         "histories": g.repos.len(), "left_out": g.again.len(), "left_out_bytes": bytes, "refused": g.refused.len(), "unreadable_names": g.unreadable_names, "set_up": set_up,
-        "message": format!("Nothing was sent. {next} {keep}")}));
+        "message": format!("Nothing was sent.{see} {next} {keep}")}));
     Ok(())
+}
+
+/// What the top-folder lines call saved games from hidden folders.
+const GAMES: &str = "Game saves and settings in hidden folders";
+
+fn say_outside(out: &mut dyn Write, outside: &[String]) {
+    report(out, "outside", outside.iter().map(|p| {
+        let p = push::shown(p);
+        json!({"event": "outside", "path": p, "message": format!("The Steam library at {p} is outside your home folder or on another drive: its saves are not saved.")})
+    }));
 }
 
 fn say_unread(out: &mut dyn Write, unread: &[String]) {
@@ -1136,6 +1225,7 @@ fn save_in(out: &mut dyn Write, s: &mut Session, home: &Path) -> Result<bool> {
 
     say_refused(out, &g.refused);
     say_unread(out, &g.unread);
+    say_outside(out, &g.outside);
     report(out, "failed", failed.iter().map(|(p, why)| {
         let p = push::shown(p);
         json!({"event": "failed", "path": p, "message": format!("{p} was not saved: {why}.")})

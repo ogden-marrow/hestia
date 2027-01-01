@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(crate) const PRIVATE: &str = "a sign-in store, keyring, browser profile, private key folder or Hestia's own data";
@@ -44,7 +44,11 @@ pub(crate) fn never(rel: &str, mine: &[String]) -> Option<&'static str> {
         deny::SENSITIVE_DIRS.iter().any(|(d, _)| tail.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/') || (d.ends_with("credentials") && r.starts_with('.'))))
     });
     let assistant_sign_in = name == "auth.json" && parts.iter().any(|p| matches!(*p, ".codex" | ".gemini" | ".claude"));
-    if private_folder || assistant_sign_in || STORE_NAMES.contains(&name) {
+    // what signs a launcher or store in, wherever a copy of it lies
+    let launcher_sign_in = matches!(name, "loginusers.vdf" | "localconfig.vdf" | "launcher_accounts.json" | "launcher_msa_credentials.bin")
+        || (name.strip_prefix("ssfn").is_some_and(|n| n.len() > 8 && n.bytes().all(|b| b.is_ascii_digit())))
+        || (name == "config.vdf" && parts.iter().any(|p| p.contains("steam")));
+    if private_folder || assistant_sign_in || launcher_sign_in || STORE_NAMES.contains(&name) {
         return Some(PRIVATE);
     }
     // names are sent too
@@ -156,6 +160,12 @@ const PROGRAM: &[&str] = &[
 const CODE_OF_A_PROGRAM: &[&str] = &["exe", "dll", "so", "node", "jar", "msi", "cab"];
 /// What game mods are made of.
 const MOD: &[&str] = &["pak", "esp", "esm", "esl", "bsa", "ba2", "dll", "jar", "ucas", "utoc", "asi", "archive", "vpk", "scs", "package", "ts4script", "zip", "7z", "rar", "dds", "nif", "hkx"];
+/// Data only a game reads: what a downloaded mod or game-data package is made of.
+const GAME_DATA: &[&str] = &[
+    "dcx", "fsb", "fev", "bnd", "bdt", "bhd", "flver", "tpf", "hkx", "emevd", "msb", "gfx", "pak", "ucas", "utoc", "uasset", "uexp", "ba2", "bsa",
+    "esp", "esm", "esl", "nif", "dds", "vpk", "forge", "bundle", "assets", "ress", "resource", "arc", "pck", "rpa", "cpk", "pk3", "pk4", "xnb", "wem",
+    "bik", "bk2", "usm", "rpf", "wad", "big", "asi", "package", "ts4script", "scs",
+];
 /// Saved games.
 const SAVE_EXT: &[&str] = &["sav", "save", "sl2", "ess", "fos", "rpgsave", "rvdata2", "srm", "state", "savegame", "gci", "mcr", "mcd", "ps2", "dsv", "sgm"];
 /// Folders whose contents the person made by playing or using.
@@ -414,6 +424,21 @@ pub(crate) fn fetched(rel: &str, url: &str) -> bool {
     (FETCHABLE.contains(&e.as_str()) || archive) && !their_host(url) && !(archive && THEIR_ARCHIVES.iter().any(|w| name.contains(w)))
 }
 
+/// The folder browsers save into.
+fn downloads(home: &Path) -> PathBuf {
+    let set = fs::read_to_string(home.join(".config/user-dirs.dirs")).unwrap_or_default();
+    let named = set.lines().filter_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).filter_map(|v| v.trim_matches('"').strip_prefix("$HOME/")).next_back();
+    home.join(named.map(|n| n.trim_end_matches('/')).filter(|n| !n.is_empty()).unwrap_or("Downloads"))
+}
+
+/// Is this a downloaded mod or package of game data: several data files only a game reads, making up most of it, and no
+/// work of the person's among them?
+fn game_data(files: &[(&str, Info)]) -> bool {
+    let data: Vec<u64> = files.iter().filter(|(r, _)| GAME_DATA.contains(&ext(last(r)).as_str())).map(|(_, i)| i.size).collect();
+    let total: u64 = files.iter().map(|(_, i)| i.size).sum();
+    data.len() >= 3 && total > 0 && data.iter().sum::<u64>() >= total / 5 * 4 && !files.iter().any(|(r, _)| WORK.contains(&ext(last(r)).as_str()) || SOURCES.contains(&ext(last(r)).as_str()))
+}
+
 /// Take out of the loose files (paths from the home folder) what is easy to get again. `keep` is what the person said to
 /// save anyway. Returns what stays, and what was taken out: by folder or file, its size and how to get it back.
 pub(crate) fn sort_out(home: &Path, loose: Vec<String>, keep: &dyn Fn(&str) -> bool) -> (Vec<String>, BTreeMap<String, Left>) {
@@ -436,6 +461,8 @@ pub(crate) fn sort_out(home: &Path, loose: Vec<String>, keep: &dyn Fn(&str) -> b
     let under = |dir: &str| -> Vec<(&str, Info)> {
         all.range(format!("{dir}/")..).take_while(|(r, _)| r.strip_prefix(dir).is_some_and(|x| x.starts_with('/'))).map(|(r, i)| (r.as_str(), *i)).collect()
     };
+
+    let downloaded = downloads(home).strip_prefix(home).ok().and_then(|p| p.to_str()).map(|p| format!("{p}/"));
 
     let mut left: BTreeMap<String, Left> = BTreeMap::new();
     let mut gone: BTreeSet<&str> = BTreeSet::new();
@@ -466,6 +493,8 @@ pub(crate) fn sort_out(home: &Path, loose: Vec<String>, keep: &dyn Fn(&str) -> b
             whole("Windows programs installed under Wine or Proton: install them again")
         } else if mods {
             whole("Game mods: download them again")
+        } else if downloaded.as_ref().is_some_and(|d| dir.starts_with(d.as_str())) && game_data(&files) {
+            whole(&format!("A downloaded mod or game data: download {} again", last(dir)))
         } else {
             program_folder(home, dir, d, &files, &all).or_else(|| {
                 // a download of a repository's files, never touched since: every file bears the same time

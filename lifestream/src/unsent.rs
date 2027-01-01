@@ -10,7 +10,7 @@ use crate::push::{self, History, Work};
 use crate::vault::{self, sha256};
 use crate::{files, secrets, worth};
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -221,18 +221,176 @@ fn there(w: &Work, sha: &str, remote: &[String]) -> bool {
     vault::run(c, ask.as_bytes()).is_ok_and(|o| o.is_empty())
 }
 
-/// Would taking `sha` into one of the remote's branches change nothing? Then it was merged there, squashed or rebased.
-fn merged(w: &Work, sha: &str, into: &[String]) -> bool {
-    let git = |args: &[&str]| {
-        let mut c = w.ours();
-        c.args(args);
-        vault::run(c, b"").ok().and_then(|o| String::from_utf8_lossy(&o).lines().next().map(str::to_string))
+/// Who works in this repository: the addresses and names git is set to, and those that moved its refs.
+fn identities(dir: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut emails, mut called) = (BTreeSet::new(), BTreeSet::new());
+    let mut add = |set: bool, said: Option<Vec<u8>>| {
+        for l in String::from_utf8_lossy(&said.unwrap_or_default()).lines().filter(|l| !l.trim().is_empty()) {
+            let to = if set { &mut emails } else { &mut called };
+            to.insert(l.trim().to_lowercase());
+        }
     };
-    into.iter().any(|r| {
-        let tree = git(&["rev-parse", &format!("{r}^{{tree}}")]);
-        tree.is_some() && git(&["merge-tree", "--write-tree", r, sha]) == tree
-    })
+    add(true, theirs(dir, &["config", "--get-all", "user.email"]).ok());
+    add(false, theirs(dir, &["config", "--get-all", "user.name"]).ok());
+    add(true, theirs(dir, &["log", "-g", "--all", "--no-show-signature", "--format=%ge"]).ok());
+    add(false, theirs(dir, &["log", "-g", "--all", "--no-show-signature", "--format=%gn"]).ok());
+    (emails, called)
 }
+
+/// The commit behind each of `names` (a tag object is followed). None: git cannot say.
+fn commits(w: &Work, names: &[String]) -> Vec<Option<String>> {
+    let mut c = w.ours();
+    c.args(["cat-file", "--batch-check=%(objectname)"]);
+    let ask: String = names.iter().map(|n| format!("{n}^{{commit}}\n")).collect();
+    let said = vault::run(c, ask.as_bytes()).unwrap_or_default();
+    let mut said = String::from_utf8_lossy(&said).lines().map(str::to_string).collect::<Vec<_>>().into_iter();
+    names.iter().map(|_| said.next().filter(|l| !l.contains(' '))).collect()
+}
+
+/// What the remote lacks: each commit behind `tips` that it does not have, with its parents and whether it was made here.
+struct Lacking {
+    commits: HashMap<String, (Vec<String>, bool)>,
+    /// tag objects the person wrote
+    tags: HashSet<String>,
+}
+
+impl Lacking {
+    fn find(w: &Work, dir: &Path, me: Option<&str>, tips: &[String], remote: &[String]) -> Option<Lacking> {
+        let (emails, called) = identities(dir);
+        let me = me.map(str::to_lowercase);
+        let mine = |name: &str, email: &str| {
+            let (name, email) = (name.to_lowercase(), email.to_lowercase());
+            // nobody known: everything may be the person's
+            (emails.is_empty() && called.is_empty()) || emails.contains(&email) || called.contains(&name)
+                || me.as_ref().is_some_and(|m| name == *m || email.strip_suffix("@users.noreply.github.com").is_some_and(|l| l.rsplit('+').next() == Some(m.as_str())))
+        };
+        let mut c = w.ours();
+        c.args(["log", "--no-show-signature", "--stdin", "--format=%H%x09%P%x09%cn%x09%ce%x09%an%x09%ae"]);
+        let ask: String = tips.iter().cloned().chain(remote.iter().map(|r| format!("^{r}"))).map(|l| l + "\n").collect();
+        let said = vault::run(c, ask.as_bytes()).ok()?;
+        let all = String::from_utf8_lossy(&said).lines().filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let [sha, parents, cn, ce, an, ae] = f[..] else { return None };
+            Some((sha.to_string(), (parents.split(' ').filter(|p| !p.is_empty()).map(str::to_string).collect(), mine(cn, ce) || mine(an, ae))))
+        }).collect();
+        let listed = theirs(dir, &["for-each-ref", "--format=%(objectname)%09%(taggername)%09%(taggeremail)", "refs/tags"]).ok()?;
+        let tags = String::from_utf8_lossy(&listed).lines().filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let [sha, name, email] = f[..] else { return None };
+            (!name.is_empty() && mine(name, email.trim_matches(['<', '>']))).then(|| sha.to_string())
+        }).collect();
+        Some(Lacking { commits: all, tags })
+    }
+
+    /// Is any commit that only this tip's history holds one made by the person?
+    fn made_here(&self, tip: &str) -> bool {
+        let (mut seen, mut stack) = (HashSet::new(), vec![tip]);
+        while let Some(at) = stack.pop() {
+            match self.commits.get(at) {
+                Some((_, true)) => return true,
+                Some((parents, false)) => stack.extend(parents.iter().map(String::as_str).filter(|p| seen.insert(*p))),
+                None => {}
+            }
+        }
+        false
+    }
+}
+
+fn ours(w: &Work, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
+    let mut c = w.ours();
+    c.args(args);
+    let out = vault::run(c, input).ok();
+    // what merging wrote to answer is not needed again, and can be large
+    if args.first() == Some(&"merge-tree") {
+        w.forget_objects();
+    }
+    out
+}
+
+fn first_line(b: Option<Vec<u8>>) -> Option<String> {
+    b.and_then(|o| String::from_utf8_lossy(&o).lines().next().map(str::to_string))
+}
+
+/// A commit, and its files: path to (mode, object) after it.
+type Changes = (String, BTreeMap<Vec<u8>, (String, String)>);
+
+/// The files of each commit in `git log --raw` output (commits marked by `\x01`).
+fn raw_changes(said: &[u8]) -> Vec<Changes> {
+    let mut out: Vec<Changes> = Vec::new();
+    let mut entry: Option<(String, String)> = None;
+    for field in said.split(|b| *b == 0) {
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        if let Some(meta) = entry.take() {
+            if let Some((_, files)) = out.last_mut() {
+                files.insert(field.to_vec(), meta);
+            }
+        } else if let Some(commit) = field.strip_prefix(b"\x01") {
+            out.push((String::from_utf8_lossy(commit).trim().to_string(), BTreeMap::new()));
+        } else if field.first() == Some(&b':') {
+            let text = String::from_utf8_lossy(field);
+            let f: Vec<&str> = text.split(' ').collect();
+            if let (Some(mode), Some(object)) = (f.get(1), f.get(3)) {
+                entry = Some((mode.to_string(), object.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Was what `sha` changes put into the remote as one commit? Either a commit there leaves every one of those files exactly
+/// as `sha` does, or it makes the very same change to them, to the byte (the files had moved on before it was merged).
+fn squashed(w: &Work, sha: &str, into: &[String]) -> bool {
+    const RAW: [&str; 5] = ["--raw", "-z", "--no-renames", "--no-abbrev", "--format=%x01%H"];
+    let Some(base) = into.first().and_then(|r| first_line(ours(w, &["merge-base", r, sha], b""))) else { return false };
+    let mut branch = vec!["diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--no-commit-id"];
+    branch.extend([base.as_str(), sha]);
+    let Some(said) = ours(w, &branch, b"") else { return false };
+    let mut with_mark = b"\x01branch\0".to_vec();
+    with_mark.extend(said);
+    let Some((_, changed)) = raw_changes(&with_mark).pop() else { return false };
+    let Ok(paths) = changed.keys().map(|p| std::str::from_utf8(p)).collect::<Result<Vec<_>, _>>() else { return false };
+    if paths.is_empty() || paths.len() > 2000 {
+        return false;
+    }
+    let asked: String = into.iter().cloned().chain([format!("^{base}")]).map(|l| l + "\n").collect();
+    let log = |extra: &[&str]| {
+        let mut args = vec!["--literal-pathspecs", "log", "--no-show-signature", "--no-merges", "--stdin"];
+        args.extend_from_slice(extra);
+        // `--stdin` reads the commits; the paths come after `--`
+        args.push("--");
+        args.extend(&paths);
+        ours(w, &args, asked.as_bytes())
+    };
+    let Some(there) = log(&RAW) else { return false };
+    let there = raw_changes(&there);
+    if there.iter().any(|(_, files)| changed.iter().all(|(p, now)| files.get(p) == Some(now))) {
+        return true;
+    }
+    // the same change to files that had moved on: compare the changes themselves. Not for binary files, whose changes
+    // `patch-id` cannot tell apart.
+    let binary = ours(w, &["diff-tree", "-r", "--numstat", "--no-renames", &base, sha], b"").is_none_or(|o| String::from_utf8_lossy(&o).lines().any(|l| l.starts_with("-\t-")));
+    let candidates: HashSet<&str> = there.iter().filter(|(_, files)| changed.iter().all(|(p, now)| files.get(p).is_some_and(|f| f.0 == now.0))).map(|(c, _)| c.as_str()).collect();
+    if binary || candidates.is_empty() {
+        return false;
+    }
+    let id = |patch: Option<Vec<u8>>| ours(w, &["patch-id", "--verbatim"], &patch.unwrap_or_default()).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
+    let mine = id(ours(w, &["diff-tree", "-r", "-p", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", &base, sha], b""));
+    let Some(mine) = mine.split_whitespace().next() else { return false };
+    id(log(&["-p", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--format=commit %H"])).lines().filter_map(|l| l.split_once(' ')).any(|(i, c)| i == mine && candidates.contains(c.trim()))
+}
+
+/// Would taking `sha` into one of the remote's branches change nothing, or was it put there as one commit? Then it was
+/// merged there, squashed or rebased.
+fn merged(w: &Work, sha: &str, into: &[String]) -> bool {
+    let same = into.iter().take(MERGES).any(|r| {
+        let tree = first_line(ours(w, &["rev-parse", &format!("{r}^{{tree}}")], b""));
+        tree.is_some() && first_line(ours(w, &["merge-tree", "--write-tree", r, sha], b"")) == tree
+    });
+    same || squashed(w, sha, into)
+}
+
+/// How many of the remote's branches a trial merge is made into.
+const MERGES: usize = 3;
 
 /// The remote's branches to look in for a branch called `name`: the default ones and its namesake first.
 fn likely(remote: &[(String, String)], name: &str) -> Vec<String> {
@@ -242,8 +400,8 @@ fn likely(remote: &[(String, String)], name: &str) -> Vec<String> {
 }
 
 /// `scratch` is made anew for the throwaway repository. `kept` is set when a file in it is to be saved by the person's
-/// own rule, so it is never taken for clean.
-pub(crate) fn look(home: &Path, rel: &str, mine: &[String], scratch: &Path, kept: bool) -> Result<Look> {
+/// own rule, so it is never taken for clean. `me` is the signed-in GitHub user, when known.
+pub(crate) fn look(home: &Path, rel: &str, me: Option<&str>, mine: &[String], scratch: &Path, kept: bool) -> Result<Look> {
     let dir = home.join(rel);
     let mut unreadable = 0;
     let remotes = String::from_utf8_lossy(&theirs(&dir, &["remote"])?).into_owned();
@@ -282,7 +440,17 @@ pub(crate) fn look(home: &Path, rel: &str, mine: &[String], scratch: &Path, kept
         refs.tags.clear();
         refs.stashes.clear();
     }
-    let only_here = |sha: &str, name: &str| !there(&w, sha, &u.remote) && !merged(&w, sha, &likely(&tips, name));
+    // one walk says which branches and tags hold anything the remote lacks, and whether any of it was made here: what was
+    // only fetched (their tags, a branch of theirs since deleted) is not work that has not been sent
+    let named: Vec<String> = refs.branches.iter().chain(&refs.tags).map(|(_, s)| s.clone()).collect();
+    let behind = commits(&w, &named);
+    let lacking = Lacking::find(&w, &dir, me, &behind.iter().flatten().cloned().collect::<Vec<_>>(), &u.remote);
+    let behind: HashMap<&String, &Option<String>> = named.iter().zip(&behind).collect();
+    let mut answered: HashMap<String, bool> = HashMap::new();
+    let mut only_here = |sha: &String, name: &str| {
+        let (Some(Some(commit)), Some(lacking)) = (behind.get(sha), &lacking) else { return true };
+        lacking.commits.contains_key(commit) && (lacking.tags.contains(sha) || lacking.made_here(commit)) && *answered.entry(commit.clone()).or_insert_with(|| !merged(&w, commit, &likely(&tips, name)))
+    };
     refs.branches.retain(|(name, sha)| only_here(sha, name));
     refs.tags.retain(|(_, sha)| only_here(sha, ""));
     // the commit the changes were made on must come back with them, even when its content is on the remote
