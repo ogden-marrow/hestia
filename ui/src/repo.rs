@@ -40,8 +40,10 @@ pub struct DiffLine {
     pub text: String,
 }
 
+/// Reading only, and asked often: without `--no-optional-locks`, `status` takes `index.lock` to refresh the index,
+/// and a backup writing to the repository at that moment fails.
 fn git(dir: &Path, args: &[&str]) -> String {
-    Command::new("git").arg("-C").arg(dir).args(args).output()
+    Command::new("git").arg("--no-optional-locks").arg("-C").arg(dir).args(args).output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 

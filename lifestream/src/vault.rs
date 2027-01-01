@@ -21,7 +21,7 @@ use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where the indexes are in the home repository: one file per computer.
 pub(crate) const INDEX_DIR: &str = "manifest/files";
@@ -215,6 +215,8 @@ impl Index {
 // ---- the home repository, read -----------------------------------------------------------------------------------
 
 /// git that takes nothing from the environment or the person's settings and runs no hook or fsmonitor.
+const INDEX_WAIT: Duration = Duration::from_secs(60);
+
 pub(crate) fn plain_git() -> Command {
     let mut c = Command::new("git");
     for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -227,13 +229,23 @@ pub(crate) fn plain_git() -> Command {
     c
 }
 
+/// Run git and return what it printed. Another program reading the repository (a shell prompt, an editor, the
+/// app's own status check) holds `index.lock` for a moment, so that one failure is waited out, not reported.
 pub(crate) fn run(mut c: Command, input: &[u8]) -> Result<Vec<u8>> {
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("git is not installed")?;
-    let mut stdin = child.stdin.take().context("no input to git")?;
-    let input = input.to_vec();
-    let feed = std::thread::spawn(move || stdin.write_all(&input));
-    let o = child.wait_with_output()?;
-    let _ = feed.join();
+    let until = Instant::now() + INDEX_WAIT;
+    let o = loop {
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("git is not installed")?;
+        let mut stdin = child.stdin.take().context("no input to git")?;
+        let input = input.to_vec();
+        let feed = std::thread::spawn(move || stdin.write_all(&input));
+        let o = child.wait_with_output()?;
+        let _ = feed.join();
+        let locked = !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("index.lock': File exists");
+        if !locked || Instant::now() >= until {
+            break o;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr);
         if err.contains("Could not resolve host") || err.contains("unable to access") {
@@ -478,5 +490,30 @@ impl Hub<'_> {
         let mut out = fs::File::options().write(true).create(true).truncate(true).mode(0o600).open(to)?;
         std::io::copy(&mut r.into_reader(), &mut out)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_briefly_held_index_lock_is_waited_out() {
+        let dir = std::env::temp_dir().join(format!("hestia-index-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let repo = Repo(dir.clone());
+        repo.text(&["init", "-q"]).unwrap();
+        fs::write(dir.join("a"), "a").unwrap();
+        let lock = dir.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            fs::remove_file(lock).unwrap();
+        });
+        repo.text(&["add", "a"]).unwrap();
+        other.join().unwrap();
+        assert_eq!(repo.text(&["ls-files"]).unwrap(), "a");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
