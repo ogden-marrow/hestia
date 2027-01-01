@@ -94,6 +94,15 @@ pub fn feed() -> Vec<crate::feedview::Row> {
     ]
 }
 
+/// What the Tree screen would count in the fixture's folders.
+pub fn tree_counts() -> crate::ruletree::Counts {
+    let folders = [("Documents", 214), ("Documents/Finance", 96), ("Documents/Finance/Archive", 40), ("Documents/Housing", 12), ("Pictures", 3180), ("Pictures/Screenshots", 57), ("Videos", 0)];
+    crate::ruletree::Counts {
+        folders: folders.into_iter().map(|(p, n)| (p.to_string(), Some(n))).collect(),
+        inboxes: [("Downloads".to_string(), Some(crate::ruletree::Loose { files: 23, folders: 2 }))].into(),
+    }
+}
+
 /// Synthetic applications for snapshots: no icons from this machine, no real names.
 pub fn apps() -> Vec<crate::apps::Item> {
     use crate::apps::{Item, Open, Source};
@@ -126,10 +135,16 @@ pub fn apply(s: &mut State, pending_folders: bool) {
     s.restore_check = Some(("Last restore check: passed 3 days ago.".into(), false));
     s.mach = machine();
     // the rules the feed's events speak of, so every screen tells one story
+    let folder = |path: &str, kind: &[&str]| lifestream::tree::Folder { path: path.into(), kind: kind.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+    // the narrow folders come first: the engine files by the first folder that accepts
     s.tree = lifestream::tree::Tree { inbox: vec!["Downloads".into()], folders: vec![
-        lifestream::tree::Folder { path: "Documents".into(), kind: vec!["document".into()], ..Default::default() },
-        lifestream::tree::Folder { path: "Documents/Housing".into(), kind: vec!["document/housing".into()], ..Default::default() },
-        lifestream::tree::Folder { path: "Pictures/Screenshots".into(), kind: vec!["image/screenshot".into()], ..Default::default() },
+        folder("Documents/Housing", &["document/housing"]),
+        lifestream::tree::Folder { name: Some("(?i)invoice|receipt".into()), by_year: true, ..folder("Documents/Finance", &["document/finance", "document/pdf"]) },
+        folder("Documents/Finance/Archive", &[]),
+        folder("Documents", &["document"]),
+        folder("Pictures/Screenshots", &["image/screenshot"]),
+        folder("Pictures", &["image", "picture/photo"]),
+        folder("Videos/Screen Recordings", &["video/screen-recording"]),
     ] };
     let left = |p: &str, why: &str, detail: &str, can: bool| crate::backup::Left { path: Some(p.into()), why: why.into(), detail: detail.into(), can_include: can };
     s.left_out = vec![

@@ -58,6 +58,9 @@ Domains drive the classifier, the folders on disk and the backup policy (small t
 ones to an encrypted store). The **Files** screen shows them together: each domain, its folders with
 their rules, and the contents of the folder you pick. Change them in **Settings, Domains**.
 
+In the Library, **Tree** shows the whole folder plan nested: what gets filed into each folder, how many files
+it holds now, and what is still waiting in your inboxes.
+
 ## Machines
 
 `lifestream machine --write` fingerprints the computer (distro, version, hardware) into
