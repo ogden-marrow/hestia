@@ -4,9 +4,14 @@
 use super::*;
 use crate::auth::Endpoints;
 use crate::restore::{restore, verify, Options};
+use age::secrecy::SecretString;
+use std::collections::VecDeque;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// The passphrase the pretend person chooses.
+const PASS: &str = "kettle-orbit-nine-wool";
 
 #[derive(Default)]
 struct Hub {
@@ -17,6 +22,8 @@ struct Hub {
     assets: BTreeMap<u64, Vec<u8>>,
     /// every request's first line
     requests: Vec<String>,
+    /// every byte GitHub was sent
+    received: Vec<u8>,
     /// a signed download link was asked for with the sign-in attached
     leaked_token: bool,
     /// GitHub stops taking uploads
@@ -24,21 +31,17 @@ struct Hub {
     next: u64,
 }
 
-/// A keyring in memory.
+/// The person at the terminal: what they type, in order, and what they were asked.
 #[derive(Default)]
-struct Ring(Mutex<Option<String>>);
+struct Person {
+    types: Mutex<VecDeque<String>>,
+    asked: Mutex<Vec<String>>,
+}
 
-impl Store for Ring {
-    fn get(&self) -> std::result::Result<Option<String>, StoreErr> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-    fn set(&self, v: &str) -> std::result::Result<(), StoreErr> {
-        *self.0.lock().unwrap() = Some(v.to_string());
-        Ok(())
-    }
-    fn delete(&self) -> std::result::Result<(), StoreErr> {
-        *self.0.lock().unwrap() = None;
-        Ok(())
+impl Ask for Person {
+    fn ask(&self, prompt: &str) -> Result<SecretString> {
+        self.asked.lock().unwrap().push(prompt.to_string());
+        self.types.lock().unwrap().pop_front().map(SecretString::from).context(passphrase::NO_TERMINAL)
     }
 }
 
@@ -47,7 +50,7 @@ struct World {
     home: PathBuf,
     hub: Arc<Mutex<Hub>>,
     ep: Endpoints,
-    ring: Ring,
+    person: Person,
 }
 
 impl Drop for World {
@@ -141,13 +144,15 @@ fn world(tag: &str) -> World {
             let (method, path) = (words.next().unwrap_or("").to_string(), words.next().unwrap_or("").to_string());
             let mut hub = shared.lock().unwrap();
             hub.requests.push(format!("{method} {path}"));
+            hub.received.extend_from_slice(head.as_bytes());
+            hub.received.extend_from_slice(&body);
             let (code, extra, body) = answer(&mut hub, &at, &method, &path, &head, body);
             drop(hub);
             let _ = write!(s, "HTTP/1.1 {code} X\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = s.write_all(&body);
         }
     });
-    let w = World { home: root.join("home"), root, hub, ep: Endpoints { web: base.clone(), api: base }, ring: Ring::default() };
+    let w = World { home: root.join("home"), root, hub, ep: Endpoints { web: base.clone(), api: base }, person: Person::default() };
     // the home repository, with its copy on the pretend GitHub
     let bare = w.bare();
     fs::create_dir_all(&bare).unwrap();
@@ -252,34 +257,64 @@ impl World {
         let (token, base) = (token(), format!("file://{}", self.root.join("git").display()));
         let data = self.root.join(data);
         let lock = self.root.join("watch.lock");
-        let ctx = Ctx { token: &token, ep: &self.ep, git_base: &base, exe: Path::new("/usr/bin/true"), data: &data, key: &self.ring, machine: "testbox", piece: 4096, lock: &lock };
+        let ctx = Ctx { token: &token, ep: &self.ep, git_base: &base, exe: Path::new("/usr/bin/true"), data: &data, ask: &self.person, work_factor: 2, machine: "testbox", piece: 4096, lock: &lock };
         run(&ctx)
     }
 
-    /// Nothing printed ever holds the sign-in, a secret or the recovery key.
+    /// Nothing printed ever holds the sign-in, a secret, the passphrase or the recovery key.
     fn checked(&self, out: Vec<u8>) -> Vec<Value> {
         let text = String::from_utf8(out.clone()).unwrap();
         assert!(!text.contains(&token()) && !text.contains(&secret()), "{text}");
-        assert!(self.ring.get().unwrap().is_none_or(|k| !text.contains(&k)), "the recovery key was printed");
+        assert!(!text.contains(PASS) && !text.contains("AGE-SECRET-KEY"), "{text}");
         events(out)
     }
 
-    fn save(&self, key_saved: bool) -> (bool, Vec<Value>) {
+    fn types(&self, lines: &[&str]) {
+        *self.person.types.lock().unwrap() = lines.iter().map(|l| l.to_string()).collect();
+    }
+
+    fn asked(&self) -> usize {
+        self.person.asked.lock().unwrap().len()
+    }
+
+    fn set_up(&self) -> (bool, Vec<Value>) {
         let mut out = Vec::new();
-        let ok = self.with("share/hestia", |c| save(&mut out, c, &self.home, key_saved));
+        let ok = self.with("share/hestia", |c| setup(&mut out, c, &self.home));
+        (ok, self.checked(out))
+    }
+
+    /// Set up as a person would, typing the passphrase twice.
+    fn ready(&self) {
+        self.types(&[PASS, PASS]);
+        let (ok, e) = self.set_up();
+        assert!(ok, "{e:?}");
+    }
+
+    /// Saving asks the person nothing.
+    fn save(&self) -> (bool, Vec<Value>) {
+        let before = self.asked();
+        let mut out = Vec::new();
+        let ok = self.with("share/hestia", |c| save(&mut out, c, &self.home));
+        assert_eq!(self.asked(), before, "saving asked for something");
         (ok, self.checked(out))
     }
 
     fn restore(&self, to: &str, yes: bool, skip_deleted: bool) -> (bool, Vec<Value>) {
+        self.types(&[PASS]);
+        self.restore_typing(to, yes, skip_deleted)
+    }
+
+    fn restore_typing(&self, to: &str, yes: bool, skip_deleted: bool) -> (bool, Vec<Value>) {
         let o = Options { to: self.root.join(to), only: None, from: None, skip_deleted, yes };
         let mut out = Vec::new();
-        let ok = self.with("restore-data", |c| restore(&mut out, c, &self.home, &o, None));
+        let ok = self.with("restore-data", |c| restore(&mut out, c, &self.home, &o));
         (ok, self.checked(out))
     }
 
     fn verify(&self, full: bool) -> (bool, Vec<Value>) {
+        self.types(&[PASS]);
         let mut out = Vec::new();
-        let ok = self.with("restore-data", |c| verify(&mut out, c, &self.home, full, None));
+        let ok = self.with("restore-data", |c| verify(&mut out, c, &self.home, full));
         (ok, self.checked(out))
     }
 
@@ -287,7 +322,7 @@ impl World {
         self.hub.lock().unwrap().assets.len()
     }
 
-    /// Every byte of every object the home repository's copy holds, and its ref names.
+    /// Every byte of every object the home repository's copy holds, and its file names.
     fn pushed(&self) -> Vec<u8> {
         let o = Command::new("git").arg("-C").arg(self.bare()).args(["cat-file", "--batch", "--batch-all-objects"]).output().unwrap();
         let mut all = o.stdout;
@@ -295,9 +330,15 @@ impl World {
         all
     }
 
+    /// The recovery key, got out of the repository with the passphrase.
+    fn key(&self) -> String {
+        let locked = Repo(self.home.join("Home")).committed(KEY_FILE).unwrap().unwrap();
+        passphrase::unlock(&locked, &SecretString::from(PASS.to_string())).unwrap().unwrap().expose_secret().to_string()
+    }
+
     /// Every uploaded piece, opened with the recovery key.
     fn opened(&self) -> Vec<u8> {
-        let key = Key::parse(&self.ring.get().unwrap().unwrap()).unwrap();
+        let key = Key::parse(&self.key()).unwrap();
         let mut all = Vec::new();
         for (id, bytes) in &self.hub.lock().unwrap().assets {
             let p = self.root.join(format!("piece-{id}"));
@@ -354,20 +395,43 @@ fn project(w: &World) -> PathBuf {
     dir
 }
 
-/// Things that must never leave this computer; each holds a mark that is looked for in everything sent.
+/// A home with what is never sent, what only goes encrypted, chats, and what is not worth sending. Each holds a mark
+/// that is looked for in everything sent.
 fn private_things(w: &World) {
-    w.put("Documents/passwords.txt", b"MARK-passwords\n");
-    w.put("Documents/diary/today.txt", b"MARK-own-rule\n");
-    w.put("Documents/diary/photo.raw", &binary("MARK-own-rule-binary", 9000));
-    w.put("Documents/keys.txt", format!("MARK-token {}\n", secret()).as_bytes());
-    let mut blob = binary("MARK-token-in-binary", 9000);
+    // never sent, encrypted or not
+    w.put("Documents/diary/today.txt", b"MARK-never-own-rule\n");
+    w.put("Documents/diary/photo.raw", &binary("MARK-never-own-rule-binary", 9000));
+    w.put(".ssh/id_ed25519", b"MARK-never-ssh\n");
+    w.put("code-notes/.ssh/key", b"MARK-never-nested-ssh\n");
+    w.put("Documents/old profile/logins.json", b"MARK-never-logins\n");
+    w.put(".claude/.credentials.json", b"{\"t\":\"MARK-never-claude-sign-in\"}\n");
+    w.put(".claude/settings.json", b"{\"env\":\"MARK-never-claude-settings\"}\n");
+    w.put(".codex/auth.json", b"{\"t\":\"MARK-never-codex\"}\n");
+    w.put(".gemini/oauth_creds.json", b"{\"t\":\"MARK-never-gemini\"}\n");
+    w.put("Documents/diary-chat/.aider.chat.history.md", b"MARK-kept-aider chat\n");
+    // only encrypted
+    w.put("Documents/passwords.txt", b"MARK-sealed-passwords\n");
+    w.put("Documents/keys.txt", format!("MARK-sealed-token {}\n", secret()).as_bytes());
+    let mut blob = binary("MARK-sealed-token-in-binary", 9000);
     blob.extend_from_slice(format!("\ntoken={}\n", secret()).as_bytes());
     w.put("Documents/tool.bin", &blob);
-    w.put("Documents/chat.jsonl", b"{\"type\":\"user\",\"sessionId\":\"1\",\"message\":{\"role\":\"user\",\"content\":\"MARK-transcript\"}}\n{\"type\":\"assistant\",\"sessionId\":\"1\",\"message\":{\"role\":\"assistant\",\"content\":\"yes\"}}\n");
-    w.put(".ssh/id_ed25519", b"MARK-ssh\n");
-    w.put("loose/scratch.txt", b"MARK-loose-ignored\n");
-    w.put("Downloads/installer-1.2.deb", &binary("MARK-download", 5000));
+    w.put("Documents/tax/return.txt", b"MARK-sealed-private-folder\n");
+    w.put("Documents/wifi.txt", b"MARK-sealed-says: the password is hunter2\n");
+    // chats
+    w.put("Documents/chat.jsonl", CHAT);
+    w.put(".claude/projects/-x-code-proj/0f0f0f0f-1111-2222-3333-444444444444.jsonl", b"{\"type\":\"user\",\"text\":\"MARK-chat-claude\"}\n");
+    w.put(".claude/history.jsonl", b"{\"display\":\"MARK-chat-claude-history\"}\n");
+    w.put(".codex/sessions/2026/01/02/rollout-1.jsonl", b"{\"text\":\"MARK-chat-codex\"}\n");
+    w.put(".gemini/tmp/abc/chats/session-1.json", b"{\"text\":\"MARK-chat-gemini\"}\n");
+    // not worth sending
+    w.put("loose/scratch.txt", b"MARK-skipped-loose-ignored\n");
+    w.put("Downloads/installer-1.2.deb", &binary("MARK-skipped-download", 5000));
 }
+
+const CHAT: &[u8] = b"{\"type\":\"user\",\"sessionId\":\"1\",\"message\":{\"role\":\"user\",\"content\":\"MARK-chat-loose\"}}\n{\"type\":\"assistant\",\"sessionId\":\"1\",\"message\":{\"role\":\"assistant\",\"content\":\"yes\"}}\n";
+
+const NEVER: &[&str] = &["MARK-never-own-rule", "MARK-never-own-rule-binary", "MARK-never-ssh", "MARK-never-nested-ssh", "MARK-never-logins", "MARK-never-claude-sign-in", "MARK-never-claude-settings", "MARK-never-codex", "MARK-never-gemini", "MARK-skipped-loose-ignored", "MARK-skipped-download"];
+const SEALED: &[&str] = &["MARK-sealed-passwords", "MARK-sealed-token", "MARK-sealed-token-in-binary", "MARK-sealed-private-folder", "MARK-sealed-says", "MARK-chat-loose", "MARK-chat-claude", "MARK-chat-claude-history", "MARK-chat-codex", "MARK-chat-gemini", "MARK-kept-aider"];
 
 #[test]
 fn a_dry_run_asks_nothing_and_creates_nothing() {
@@ -375,103 +439,142 @@ fn a_dry_run_asks_nothing_and_creates_nothing() {
     fill_home(&w);
     project(&w);
     private_things(&w);
+    w.put("Downloads/bigger.iso", &binary("MARK-skipped-iso", 20_000));
     let before = fingerprint(&w.root);
     let mut out = Vec::new();
     dry_run(&mut out, &w.home, Some("ada")).unwrap();
     let e = w.checked(out);
     assert_eq!(fingerprint(&w.root), before, "a dry run wrote something");
-    assert!(w.hub.lock().unwrap().requests.is_empty());
-    assert!(w.ring.get().unwrap().is_none());
+    assert!(w.hub.lock().unwrap().requests.is_empty() && w.asked() == 0);
     let s = summary(&e);
-    assert!(s["dry_run"] == true && s["repository"].as_u64().unwrap() >= 7 && s["encrypted"].as_u64().unwrap() >= 4 && s["histories"] == 1, "{s}");
-    for kept_back in ["Documents/keys.txt", "Documents/passwords.txt", "Documents/diary", "Documents/chat.jsonl", "Documents/tool.bin"] {
-        assert!(said(&e, &format!("{kept_back} is not sent")), "{kept_back}: {e:?}");
-    }
+    assert!(s["dry_run"] == true && s["set_up"] == false && s["repository"].as_u64().unwrap() >= 7 && s["encrypted"].as_u64().unwrap() >= 7 && s["chats"].as_u64().unwrap() >= 6 && s["histories"] == 1, "{s}");
+    assert!(s["message"].as_str().unwrap().contains("lifestream files setup") && s["message"].as_str().unwrap().contains("keep = true"), "{s}");
+    // what is left out as downloadable is listed biggest first, with sizes
+    let left: Vec<(&str, u64)> = e.iter().filter(|x| x["event"] == "again").map(|x| (x["path"].as_str().unwrap(), x["bytes"].as_u64().unwrap())).collect();
+    assert_eq!(left, [("Downloads/bigger.iso", 20_000), ("Downloads/installer-1.2.deb", 5000)], "{e:?}");
+    assert!(said(&e, "Downloads/bigger.iso (20 KB) is not saved"), "{e:?}");
+    assert!(said(&e, "Documents/diary is not sent") || said(&e, "Documents/diary/today.txt is not sent"), "{e:?}");
+    let text = serde_json::to_string(&e).unwrap();
+    assert!(!text.contains("MARK-"), "contents were printed: {text}");
 }
 
 #[test]
-fn nothing_is_sent_until_the_recovery_key_is_saved() {
-    let w = world("key");
+fn setup_asks_twice_refuses_weak_ones_and_keeps_only_a_locked_key() {
+    let w = world("setup");
     fill_home(&w);
     let head = git(&w.bare(), &["rev-parse", "main"]);
-    for flag in [true, false] {
-        // the very first run only makes the key, even when told it was saved: nobody can have saved it yet
-        let (ok, e) = w.save(flag);
-        assert!(!ok && w.uploads() == 0, "{e:?}");
-        assert!(said(&e, "Without it the encrypted files cannot be opened"), "{e:?}");
-        assert_eq!(git(&w.bare(), &["rev-parse", "main"]), head);
+    // before it, a save sends nothing and says what to run
+    let (ok, e) = w.save();
+    assert!(!ok && w.uploads() == 0 && said(&e, "lifestream files setup"), "{e:?}");
+    assert_eq!(git(&w.bare(), &["rev-parse", "main"]), head);
+    // no terminal, weak ones and a mistyped one set nothing
+    for typed in [&[][..], &["password1234", "short", "aaaaaaaaaaaaaaaa"], &[PASS, "kettle-orbit-nine-woo", PASS, "x", PASS, "y"]] {
+        w.types(typed);
+        let (ok, e) = w.set_up();
+        assert!(!ok, "{typed:?}: {e:?}");
+        assert_eq!(git(&w.bare(), &["rev-parse", "main"]), head, "{typed:?}");
+        assert!(!w.home.join("Home/manifest/files").exists());
     }
-    assert!(w.ring.get().unwrap().is_some_and(|k| k.starts_with("AGE-SECRET-KEY-PQ-1")));
-    assert!(!w.hub.lock().unwrap().requests.iter().any(|r| r.starts_with("POST")));
+    // a weak one, then a good one typed twice
+    w.types(&["123456789012", PASS, PASS]);
+    let (ok, e) = w.set_up();
+    assert!(ok && said(&e, "too easy to guess") && said(&e, "Without the passphrase your encrypted files cannot be opened"), "{e:?}");
+    let locked = Repo(w.home.join("Home")).committed(KEY_FILE).unwrap().unwrap();
+    assert!(locked.starts_with(b"age-encryption.org/v1\n") && !has(&locked, "AGE-SECRET-KEY"));
+    assert!(w.key().starts_with("AGE-SECRET-KEY-PQ-1"));
+    assert_eq!(git(&w.bare(), &["rev-parse", "main"]), git(&w.home.join("Home"), &["rev-parse", "main"]));
+    assert_eq!(git(&w.home.join("Home"), &["status", "--porcelain"]), "?? notes-not-added.md");
 
-    let (ok, e) = w.save(true);
+    // again changes nothing and asks nothing
+    let (head, asked) = (git(&w.bare(), &["rev-parse", "main"]), w.asked());
+    let (ok, e) = w.set_up();
+    assert!(ok && said(&e, "already has a recovery key") && w.asked() == asked, "{e:?}");
+    assert_eq!(git(&w.bare(), &["rev-parse", "main"]), head);
+
+    // saving runs unattended, and neither the passphrase nor the open key is anywhere
+    let (ok, e) = w.save();
     assert!(ok && w.uploads() > 0, "{e:?}");
-    // the key is in no file of the home folder, its repository, what was sent, or the data folder
-    let key = w.ring.get().unwrap().unwrap();
-    assert!(!has(&w.pushed(), &key) && !has(&w.opened(), &key));
-    assert!(fingerprint(&w.root).values().all(|(b, _, _)| !has(b, &key)));
-    // once on record, the flag is not asked for again
-    assert!(w.save(false).0);
-    // a copy of the key kept among the files is never sent with them
-    let mut shown = Vec::new();
-    key_show(&mut shown, &w.ring).unwrap();
-    w.put("Documents/my recovery.txt", &shown);
-    let (ok, e) = w.save(false);
-    assert!(ok && said(&e, "Documents/my recovery.txt is not sent"), "{e:?}");
-    assert!(!has(&w.pushed(), &key) && !has(&w.opened(), &key));
+    let key = w.key();
+    for (what, bytes) in [("the repository", w.pushed()), ("the pieces", w.opened()), ("what GitHub was sent", w.hub.lock().unwrap().received.clone())] {
+        assert!(!has(&bytes, PASS) && !has(&bytes, &key), "found in {what}");
+    }
+    for (path, (bytes, _, _)) in fingerprint(&w.root) {
+        assert!(!has(&bytes, PASS) && !has(&bytes, &key), "found in {}", path.display());
+    }
 
-    let mut out = Vec::new();
-    key_show(&mut out, &w.ring).unwrap();
-    assert!(String::from_utf8(out).unwrap().lines().last() == Some(key.as_str()));
-    let other = Key::generate().secret();
-    let mut sink = Vec::new();
-    assert!(key_use(&mut sink, &w.ring, &other).unwrap_err().to_string().contains("it was kept"));
-    assert_eq!(w.ring.get().unwrap().unwrap(), key);
-    // a computer without the key is asked for it rather than given a new one
-    w.ring.delete().unwrap();
+    // a key swapped in the repository is not used
+    let other = Key::generate().recipient();
+    fs::write(w.home.join("Home/manifest/files/recovery-key.pub"), format!("{other}\n")).unwrap();
+    commit(&w.home.join("Home"), "swapped");
+    w.put("Pictures/new.raw", &binary("NEWPLAINTEXT", 500));
     let before = w.uploads();
-    let (ok, e) = w.save(true);
-    assert!(!ok && w.uploads() == before && said(&e, "files key use") && w.ring.get().unwrap().is_none(), "{e:?}");
-    w.ring.set(&other).unwrap();
-    let (ok, e) = w.save(true);
-    assert!(!ok && said(&e, "not the one these files are locked with"), "{e:?}");
-    key_use(&mut sink, &Ring::default(), &format!("# a comment\n{key}\n")).unwrap();
+    let (ok, e) = w.save();
+    assert!(!ok && w.uploads() == before && said(&e, "not the one"), "{e:?}");
 }
 
 #[test]
-fn what_is_saved_comes_back_byte_for_byte_and_nothing_private_leaves() {
+fn a_wrong_passphrase_fails_cleanly() {
+    let w = world("wrong");
+    fill_home(&w);
+    w.ready();
+    assert!(w.save().0);
+    w.types(&["not-the-passphrase-1", "not-the-passphrase-2", "not-the-passphrase-3", PASS]);
+    let (ok, e) = w.restore_typing("back", true, false);
+    assert!(!ok && said(&e, "that is not the passphrase"), "{e:?}");
+    assert!(!w.root.join("back").exists(), "something was written");
+    assert!(!w.root.join("restore-data").exists() || fs::read_dir(w.root.join("restore-data")).unwrap().next().is_none());
+    // nothing to type on: the same
+    w.types(&[]);
+    let (ok, e) = w.restore_typing("back", true, false);
+    assert!(!ok && said(&e, "terminal") && !w.root.join("back").exists(), "{e:?}");
+    // the right one on the second try
+    w.types(&["not-the-passphrase-1", PASS]);
+    let (ok, e) = w.restore_typing("back", true, false);
+    assert!(ok && w.root.join("back/Pictures/photo.raw").is_file(), "{e:?}");
+}
+
+#[test]
+fn what_is_saved_comes_back_byte_for_byte_and_nothing_private_lies_readable() {
     let w = world("round");
     let wanted = fill_home(&w);
     let proj = project(&w);
     private_things(&w);
-    w.save(false);
-    let (ok, e) = w.save(true);
+    w.ready();
+    let (ok, e) = w.save();
     assert!(ok, "{e:?}");
 
-    // nothing that must not leave is in any git object or any opened piece, and no name of it in the list
+    // what must not leave is in no git object and no opened piece; secrets and chats only in the pieces
     let (pushed, opened) = (w.pushed(), w.opened());
-    for mark in ["MARK-passwords", "MARK-own-rule", "MARK-token", "MARK-token-in-binary", "MARK-transcript", "MARK-ssh", "MARK-loose-ignored", "MARK-ignored", "MARK-rebuilt", "MARK-download", &secret()] {
+    for mark in NEVER.iter().copied().chain(["MARK-ignored", "MARK-rebuilt"]) {
         assert!(!has(&pushed, mark), "{mark} is in the repository");
         assert!(!has(&opened, mark), "{mark} is in a piece");
     }
+    for mark in SEALED.iter().copied().chain([secret().as_str()]) {
+        assert!(!has(&pushed, mark), "{mark} lies readable in the repository");
+        assert!(has(&opened, mark), "{mark} was not saved");
+    }
+    for asset in w.hub.lock().unwrap().assets.values() {
+        assert!(asset.starts_with(b"age-encryption.org/v1\n"));
+        for plain in ["PHOTOPLAINTEXT", "SMALLPLAINTEXT", "a long line of text", "Pictures/", "MARK-"] {
+            assert!(!has(asset, plain), "{plain} left unencrypted");
+        }
+    }
     let index = w.index();
     let names: String = index.files.keys().chain(index.again.keys()).map(|k| format!("{k}\n")).collect();
-    for name in ["passwords", "diary", "keys.txt", "tool.bin", "chat.jsonl", ".ssh", "scratch", "ignored.txt", "node_modules", "installer"] {
-        assert!(name == "installer" || !names.contains(name), "{name} is listed: {names}");
+    for name in ["diary/", ".ssh", "scratch", "ignored.txt", "node_modules", "credentials", "settings.json", "auth.json", "oauth", "logins"] {
+        assert!(!names.contains(name), "{name} is listed: {names}");
     }
     assert!(index.again.contains_key("Downloads/installer-1.2.deb") && !index.files.contains_key("Downloads/installer-1.2.deb"), "{names}");
+    for f in index.files.values().filter(|f| f.chat) {
+        assert!(f.git.is_none() && !f.parts.is_empty(), "{f:?}");
+    }
+    assert_eq!(index.files.values().filter(|f| f.chat).count(), 6, "{names}");
 
-    // text is in the repository as it is; the rest is nowhere in it, and no asset holds plaintext
+    // text is in the repository as it is; the rest is nowhere in it
     assert_eq!(git(&w.bare(), &["show", "main:files/Documents/notes.txt"]).as_bytes(), wanted[0].1);
     assert!(!git(&w.bare(), &["ls-tree", "-r", "--name-only", "main"]).contains("Pictures"));
     assert!(!has(&pushed, "PHOTOPLAINTEXT") && !has(&pushed, "SMALLPLAINTEXT"));
     assert!(has(&opened, "PHOTOPLAINTEXT") && has(&opened, "SMALLPLAINTEXT"));
-    for asset in w.hub.lock().unwrap().assets.values() {
-        assert!(asset.starts_with(b"age-encryption.org/v1\n"));
-        for plain in ["PHOTOPLAINTEXT", "SMALLPLAINTEXT", "a long line of text", "Pictures/"] {
-            assert!(!has(asset, plain), "{plain} left unencrypted");
-        }
-    }
     // large files are split, and the same bytes are sent once
     assert!(index.files["Pictures/photo.raw"].parts.len() >= 3);
     assert_eq!(index.files["Pictures/photo.raw"].parts, index.files["Pictures/copy of photo.raw"].parts);
@@ -487,12 +590,14 @@ fn what_is_saved_comes_back_byte_for_byte_and_nothing_private_leaves() {
     let (ok, e) = w.verify(true);
     assert!(ok && summary(&e)["problems"] == 0, "{e:?}");
 
-    // a dry restore writes nothing
+    // a dry restore writes nothing and asks nothing
+    let asked = w.asked();
     let (ok, e) = w.restore("back", false, false);
-    assert!(ok && !w.root.join("back").exists() && summary(&e)["files"].as_u64().unwrap() >= wanted.len() as u64, "{e:?}");
+    assert!(ok && !w.root.join("back").exists() && summary(&e)["files"].as_u64().unwrap() >= wanted.len() as u64 && w.asked() == asked, "{e:?}");
 
     // one file already there is left exactly as it is
     w.put("../back/toplevel.txt", b"mine, not to be overwritten\n");
+    w.put("../back/Restored AI chats/claude/history.jsonl", b"mine too\n");
     let (ok, e) = w.restore("back", true, false);
     assert!(ok, "{e:?}");
     let back = w.root.join("back");
@@ -502,10 +607,25 @@ fn what_is_saved_comes_back_byte_for_byte_and_nothing_private_leaves() {
     }
     assert_eq!(fs::metadata(back.join("Documents/run.sh")).unwrap().mode() & 0o111, 0o111);
     assert_eq!(fs::metadata(back.join("Pictures/photo.raw")).unwrap().modified().unwrap(), fs::metadata(w.home.join("Pictures/photo.raw")).unwrap().modified().unwrap());
-    for never in ["Documents/passwords.txt", "Documents/diary", "Documents/keys.txt", "Documents/tool.bin", "Documents/chat.jsonl", ".ssh", "loose/scratch.txt", "code/proj/ignored.txt", "Downloads"] {
+    for rel in ["Documents/passwords.txt", "Documents/keys.txt", "Documents/tool.bin", "Documents/tax/return.txt", "Documents/wifi.txt"] {
+        assert_eq!(fs::read(back.join(rel)).unwrap_or_else(|x| panic!("{rel}: {x}")), fs::read(w.home.join(rel)).unwrap(), "{rel}");
+    }
+    // chats are apart, byte for byte, and nothing hidden was made
+    let chats = back.join("Restored AI chats");
+    for (there, here) in [
+        ("Documents/chat.jsonl", "Documents/chat.jsonl"),
+        ("claude/projects/-x-code-proj/0f0f0f0f-1111-2222-3333-444444444444.jsonl", ".claude/projects/-x-code-proj/0f0f0f0f-1111-2222-3333-444444444444.jsonl"),
+        ("codex/sessions/2026/01/02/rollout-1.jsonl", ".codex/sessions/2026/01/02/rollout-1.jsonl"),
+        ("gemini/tmp/abc/chats/session-1.json", ".gemini/tmp/abc/chats/session-1.json"),
+        ("Documents/diary-chat/aider.chat.history.md", "Documents/diary-chat/.aider.chat.history.md"),
+    ] {
+        assert_eq!(fs::read(chats.join(there)).unwrap_or_else(|x| panic!("{there}: {x}: {e:?}")), fs::read(w.home.join(here)).unwrap(), "{there}");
+    }
+    assert_eq!(fs::read(chats.join("claude/history.jsonl")).unwrap(), b"mine too\n");
+    for never in ["Documents/diary", "Documents/chat.jsonl", ".ssh", ".claude", ".codex", ".gemini", "loose/scratch.txt", "code/proj/ignored.txt", "Downloads"] {
         assert!(!back.join(never).exists(), "{never} came back");
     }
-    // the repository has its history, stash and changes again
+    // the repository without a remote has its history, stash and changes again
     let restored = back.join("code/proj");
     for args in [&["log", "--format=%H %s", "trunk"][..], &["status", "--porcelain", "--", ".", ":!node_modules"], &["symbolic-ref", "HEAD"], &["diff"]] {
         assert_eq!(git(&restored, args), git(&proj, args), "{args:?}: {e:?}");
@@ -522,16 +642,265 @@ fn what_is_saved_comes_back_byte_for_byte_and_nothing_private_leaves() {
     assert!(!w.hub.lock().unwrap().leaked_token, "the sign-in was sent to a signed link");
 }
 
+/// A clone at `code/<name>` of a repository on the pretend GitHub, which the clone knows as `https://github.com/ada/<name>.git`.
+fn cloned(w: &World, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let bare = w.root.join(format!("git/ada/{name}.git"));
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    let dir = w.home.join("code").join(name);
+    for (rel, data) in files {
+        w.put(&format!("code/{name}/{rel}"), data);
+    }
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "first");
+    git(&dir, &["remote", "add", "origin", &format!("file://{}", bare.display())]);
+    git(&dir, &["push", "-q", "-u", "origin", "main"]);
+    git(&dir, &["remote", "set-url", "origin", &format!("https://github.com/ada/{name}.git")]);
+    dir
+}
+
+/// What a push would have left behind: the remote and this clone's idea of it move up to `rev`.
+fn sent(w: &World, dir: &Path, name: &str, rev: &str) {
+    let bare = format!("file://{}", w.root.join(format!("git/ada/{name}.git")).display());
+    git(dir, &["push", "-q", &bare, &format!("{rev}:refs/heads/main")]);
+    git(dir, &["update-ref", "refs/remotes/origin/main", rev]);
+}
+
+/// The files of a working folder, without git's own data.
+fn working(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fingerprint(dir).into_iter().filter(|(p, v)| v.2 & 0o170000 == 0o100000 && !p.components().any(|c| c.as_os_str() == ".git"))
+        .map(|(p, v)| (p.strip_prefix(dir).unwrap().to_string_lossy().into_owned(), v.0)).collect()
+}
+
+#[test]
+fn a_repository_with_a_remote_is_saved_as_what_the_remote_lacks_and_rebuilt_from_a_clone() {
+    let w = world("remote");
+    let big = "MARK-on-the-remote, one of many lines\n".repeat(200).into_bytes();
+    let app = cloned(&w, "app", &[
+        ("README.md", b"# app\n"), ("big.txt", &big), ("src/main.rs", b"fn main() {}\n"), ("gone.txt", b"to be deleted\n"),
+        ("endings.txt", b"one\ntwo\n"), ("run.sh", b"#!/bin/sh\n"), (".gitignore", b"*.log\n.env\nbuilt/\n"),
+    ]);
+    // squash-merged: the branch's commits are not on the remote, what they hold is
+    git(&app, &["checkout", "-q", "-b", "merged-already"]);
+    w.put("code/app/feature.txt", b"MARK-squashed feature\n");
+    commit(&app, "feature, step one");
+    w.put("code/app/feature.txt", b"MARK-squashed feature\nfinished\n");
+    commit(&app, "feature, step two");
+    git(&app, &["checkout", "-q", "main"]);
+    git(&app, &["merge", "-q", "--squash", "merged-already"]);
+    git(&app, &["commit", "-qm", "feature, squashed"]);
+    sent(&w, &app, "app", "main");
+    // real work: a branch, a stash, a commit and changes the remote does not have
+    git(&app, &["checkout", "-q", "-b", "wip"]);
+    w.put("code/app/wip.txt", b"MARK-unsent branch\n");
+    commit(&app, "work in progress");
+    git(&app, &["checkout", "-q", "main"]);
+    w.put("code/app/src/main.rs", b"fn main() { /* MARK-stashed */ }\n");
+    git(&app, &["stash", "push", "-q"]);
+    w.put("code/app/local.txt", b"MARK-unpushed commit\n");
+    commit(&app, "not pushed");
+    w.put("code/app/src/main.rs", b"fn main() { /* MARK-changed */ }\r\n");
+    w.put("code/app/staged.txt", b"MARK-staged\n");
+    git(&app, &["add", "staged.txt"]);
+    w.put("code/app/new dir/untracked.bin", &binary("MARK-untracked", 6000));
+    w.put("code/app/.env", format!("TOKEN={}\nMARK-env\n", secret()).as_bytes());
+    w.put("code/app/built/deep/prod.env", b"KEY=MARK-env-in-ignored-folder\n");
+    fs::remove_file(app.join("gone.txt")).unwrap();
+    git(&app, &["worktree", "add", "-q", "-b", "side", w.home.join("code/app-side").to_str().unwrap(), "origin/main"]);
+    w.put("code/app-side/side.txt", b"MARK-worktree change\n");
+    // none of these is work
+    w.put("code/app/endings.txt", b"one\r\ntwo\r\n");
+    fs::set_permissions(app.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    w.put("code/app/trace.log", b"MARK-ignored log\n");
+    w.put("code/app/built/out.bin", b"MARK-ignored build\n");
+    w.put("code/app/.claude/notes.txt", b"MARK-scratch\n");
+    w.put("code/app/.file.swp", b"MARK-swap\n");
+    // a clone with nothing of its own, and one with only line endings and a squashed branch
+    cloned(&w, "clean", &[("a.txt", b"MARK-clean\n")]);
+    let noise = cloned(&w, "noise", &[("a.txt", b"MARK-noise\nsecond\n")]);
+    w.put("code/noise/a.txt", b"MARK-noise\r\nsecond\r\n");
+    fs::set_permissions(noise.join("a.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    w.ready();
+    let (ok, e) = w.save();
+    assert!(ok, "{e:?}");
+    let index = w.index();
+    let saved: Vec<&str> = index.files.keys().map(String::as_str).filter(|k| k.starts_with("code/app/")).collect();
+    assert_eq!(saved, ["code/app/.env", "code/app/built/deep/prod.env", "code/app/new dir/untracked.bin", "code/app/src/main.rs", "code/app/staged.txt"], "{e:?}");
+    assert!(!has(&w.pushed(), "MARK-env-in-ignored-folder"));
+    assert_eq!(index.history.keys().collect::<Vec<_>>(), ["code/app", "code/app-side"], "{e:?}");
+    let h = &index.history["code/app"];
+    assert_eq!((h.clone.as_deref(), h.head.as_deref(), h.deleted.clone()), (Some("https://github.com/ada/app.git"), Some("main"), vec!["gone.txt".to_string()]));
+    for name in ["code/clean", "code/noise"] {
+        assert_eq!(index.again[name], format!("git clone https://github.com/ada/{}.git", &name[5..]));
+    }
+    let (pushed, opened) = (w.pushed(), w.opened());
+    for mark in ["MARK-on-the-remote", "MARK-squashed", "MARK-ignored", "MARK-scratch", "MARK-swap", "MARK-clean", "MARK-noise"] {
+        assert!(!has(&pushed, mark) && !has(&opened, mark), "{mark} was sent");
+    }
+    assert!(!has(&pushed, "MARK-env") && !has(&pushed, &secret()) && has(&opened, "MARK-env"));
+    let (ok, e) = w.verify(true);
+    assert!(ok, "{e:?}");
+    // nothing new the next time
+    let uploads = w.uploads();
+    let (ok, e) = w.save();
+    assert!(ok && w.uploads() == uploads, "{e:?}");
+
+    // the dry run of a restore clones nothing
+    let (ok, e) = w.restore("back", false, false);
+    assert!(ok && !w.root.join("back").exists() && said(&e, "would be cloned from https://github.com/ada/app.git"), "{e:?}");
+    let (ok, e) = w.restore("back", true, false);
+    assert!(ok, "{e:?}");
+    let back = w.root.join("back/code/app");
+    let (mut here, mut there) = (working(&app), working(&back));
+    // what is not work: ignored files, scratch, and line endings alone
+    here.retain(|k, _| !["trace.log", "built/out.bin", ".claude/notes.txt", ".file.swp"].contains(&k.as_str()));
+    assert_eq!(here.remove("endings.txt").unwrap(), b"one\r\ntwo\r\n");
+    assert_eq!(there.remove("endings.txt").unwrap(), b"one\ntwo\n");
+    assert_eq!(there, here, "{e:?}");
+    for args in [&["log", "--format=%H %s", "main"][..], &["log", "--format=%H %s", "wip"], &["symbolic-ref", "HEAD"], &["remote", "get-url", "origin"]] {
+        assert_eq!(git(&back, args), git(&app, args), "{args:?}: {e:?}");
+    }
+    assert_eq!(git(&back, &["status", "--porcelain", "--", "gone.txt"]), "D gone.txt");
+    let refs = git(&back, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    assert!(refs.contains(&format!("refs/heads/hestia-saved/stash-{}", &git(&app, &["rev-parse", "stash@{0}"])[..12])) && !refs.contains("merged-already"), "{refs}");
+    assert!(!w.root.join("back/code/clean").exists());
+    let side = w.root.join("back/code/app-side");
+    assert_eq!(working(&side)["side.txt"], b"MARK-worktree change\n");
+    assert_eq!(git(&side, &["symbolic-ref", "--short", "HEAD"]), "side");
+
+    // restoring again finds it all there and changes nothing
+    let before = working(&w.root.join("back"));
+    let (ok, e) = w.restore("back", true, false);
+    assert!(ok && said(&e, "already there with everything") && summary(&e)["restored"] == 0, "{e:?}");
+    assert_eq!(working(&w.root.join("back")), before);
+
+    // a folder that is already there is never written over: what differs goes beside it
+    let other = w.root.join("other/code/app");
+    fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    w.put("../other/code/app/src/main.rs", b"my own version\n");
+    let (ok, e) = w.restore("other", true, false);
+    assert!(ok, "{e:?}");
+    assert_eq!(fs::read(other.join("src/main.rs")).unwrap(), b"my own version\n");
+    assert_eq!(fs::read(w.root.join("other/code/app.saved-changes/src/main.rs")).unwrap(), fs::read(app.join("src/main.rs")).unwrap());
+    assert!(w.root.join("other/code/app.unsent.bundle").is_file() && !other.join(".env").exists(), "{e:?}");
+    let before = working(&w.root.join("other"));
+    let (ok, e) = w.restore("other", true, false);
+    assert!(ok, "{e:?}");
+    assert_eq!(working(&w.root.join("other")), before);
+
+    // once the work is pushed and committed there is nothing left to keep
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-qm", "all of it"]);
+    git(&app, &["stash", "drop", "-q"]);
+    fs::remove_file(w.home.join("code/app-side/side.txt")).unwrap();
+    git(&app, &["branch", "-q", "-D", "wip", "merged-already"]);
+    sent(&w, &app, "app", "main");
+    let (ok, e) = w.save();
+    assert!(ok, "{e:?}");
+    // the ignored secrets file is still nowhere else: it stays, with the address to clone first
+    let index = w.index();
+    assert_eq!(index.files.keys().filter(|k| k.starts_with("code/")).collect::<Vec<_>>(), ["code/app/.env", "code/app/built/deep/prod.env"]);
+    assert_eq!(index.again["code/app-side"], "git clone https://github.com/ada/app.git");
+    assert!(index.history["code/app"].parts.is_empty() && index.history["code/app"].deleted.is_empty(), "{:?}", index.history["code/app"]);
+    let (ok, e) = w.restore("later", true, false);
+    assert!(ok, "{e:?}");
+    assert_eq!(working(&w.root.join("later/code/app"))["src/main.rs"], fs::read(app.join("src/main.rs")).unwrap());
+    assert_eq!(fs::read(w.root.join("later/code/app/.env")).unwrap(), fs::read(app.join(".env")).unwrap());
+    fs::remove_file(app.join(".env")).unwrap();
+    fs::remove_file(app.join("built/deep/prod.env")).unwrap();
+    let (ok, e) = w.save();
+    assert!(ok, "{e:?}");
+    let index = w.index();
+    assert!(index.history.is_empty() && index.files.keys().all(|k| !k.starts_with("code/")), "{:?} {:?}", index.history.keys(), index.files.keys());
+    assert_eq!(index.again["code/app"], "git clone https://github.com/ada/app.git");
+}
+
+#[test]
+fn what_can_be_downloaded_again_is_listed_and_what_only_the_person_has_is_kept() {
+    let w = world("downloads");
+    // a game, unpacked wherever it was
+    let game = "Games/Somewhere/Deep/Blaster";
+    w.put(&format!("{game}/Blaster.exe"), &binary("MARK-program", 4000));
+    w.put(&format!("{game}/engine.dll"), &binary("MARK-program", 3000));
+    w.put(&format!("{game}/data/world.pak"), &binary("MARK-gamedata", 30_000));
+    w.put(&format!("{game}/SaveGames/slot1.dat"), &binary("KEPT-save-folder", 200));
+    w.put(&format!("{game}/quick.sav"), &binary("KEPT-save-file", 200));
+    w.put(&format!("{game}/screenshots/a.png"), &binary("KEPT-screenshot", 200));
+    // mods, and a downloaded Windows installer
+    w.put("Games/mods/better-sky.pak", &binary("MARK-mod", 8000));
+    w.put("Downloads/ToolSetup.exe", &binary("MARK-installer", 2000));
+    // the person's own: photos beside a stray program, their project with its build, a design
+    w.put("Pictures/holiday/IMG_0001.jpg", &binary("KEPT-photo", 9000));
+    w.put("Pictures/holiday/viewer.exe", &binary("KEPT-viewer", 100));
+    w.put("Pictures/holiday/viewer.dll", &binary("KEPT-viewer-dll", 100));
+    w.put("code-old/app/app.sln", b"KEPT-solution\n");
+    w.put("code-old/app/bin/app.exe", &binary("KEPT-own-build", 4000));
+    w.put("code-old/app/bin/app.dll", &binary("KEPT-own-build", 4000));
+    w.put("Downloads/holiday-video.mp4", &binary("KEPT-video", 3000));
+    w.put("Downloads/part.step", &binary("KEPT-cad", 3000));
+    // a small program of the person's with no build file beyond its sources
+    w.put("code-old/tool/tool.c", b"KEPT-own-source\n");
+    w.put("code-old/tool/libtool.so", &binary("KEPT-own-library", 9000));
+    w.put("code-old/tool/tool", b"\x7fELF KEPT-own-binary");
+    fs::set_permissions(w.home.join("code-old/tool/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    // a virtual environment made where their script lies
+    w.put("code-old/script/pyvenv.cfg", b"home = /usr/bin\n");
+    w.put("code-old/script/mine.py", b"KEPT-own-script\n");
+    w.put("code-old/script/lib/python3/site.py", b"MARK-environment\n");
+    // a downloaded archive, unpacked beside itself; one file added and one changed since
+    w.put("Downloads/kit/one.txt", b"MARK-unpacked one\n");
+    w.put("Downloads/kit/two.txt", b"MARK-unpacked two\n");
+    let packed = Command::new("tar").args(["-czf", "kit.tar.gz", "kit"]).current_dir(w.home.join("Downloads")).status().unwrap();
+    assert!(packed.success());
+    let path = std::ffi::CString::new(w.home.join("Downloads/kit.tar.gz").to_str().unwrap()).unwrap();
+    let url = b"https://example.invalid/kit.tar.gz";
+    // SAFETY: the names end in a zero byte and the value's true length is given
+    assert_eq!(unsafe { libc::setxattr(path.as_ptr(), c"user.xdg.origin.url".as_ptr(), url.as_ptr().cast(), url.len(), 0) }, 0, "no extended attributes here");
+    w.put("Downloads/kit/two.txt", b"KEPT-changed since it was unpacked\n");
+    w.put("Downloads/kit/my notes.txt", b"KEPT-added beside them\n");
+    // Windows programs under Wine, and a save among them
+    w.put("Games/prefix/drive_c/Program Files/Thing/thing.dll", &binary("MARK-wine", 3000));
+    w.put("Games/prefix/drive_c/Program Files/Thing/slot.sav", &binary("KEPT-wine-save", 100));
+    w.put("Games/prefix/drive_c/users/me/AppData/Local/Game/progress.json", b"KEPT-wine-appdata\n");
+    // kept by the person's own rule
+    w.put("Games/Old/Old.exe", &binary("KEPT-by-rule", 3000));
+    w.put("Games/Old/old.dll", &binary("KEPT-by-rule", 3000));
+    fs::write(w.home.join("Home/manifest/rules.toml"), "[[rule]]\nsensitive = true\npath = \"Documents/diary\"\n[[rule]]\nkeep = true\npath = \"Games/Old\"\n").unwrap();
+    commit(&w.home.join("Home"), "rules");
+    git(&w.home.join("Home"), &["push", "-q", "origin", "main"]);
+
+    w.ready();
+    let (ok, e) = w.save();
+    assert!(ok, "{e:?}");
+    let index = w.index();
+    let (pushed, opened) = (w.pushed(), w.opened());
+    let all = [pushed, opened].concat();
+    for mark in ["KEPT-save-folder", "KEPT-save-file", "KEPT-screenshot", "KEPT-photo", "KEPT-viewer", "KEPT-solution", "KEPT-own-build", "KEPT-video", "KEPT-cad", "KEPT-by-rule", "KEPT-own-source", "KEPT-own-library", "KEPT-own-binary", "KEPT-own-script", "KEPT-changed", "KEPT-added", "KEPT-wine-save", "KEPT-wine-appdata"] {
+        assert!(has(&all, mark), "{mark} was dropped: {:?}", index.again);
+    }
+    for mark in ["MARK-program", "MARK-gamedata", "MARK-mod", "MARK-installer", "MARK-environment", "MARK-unpacked", "MARK-wine"] {
+        assert!(!has(&all, mark), "{mark} was sent: {:?}", index.files.keys());
+    }
+    assert!(index.again.contains_key(game) && index.again.contains_key("Games/mods") && index.again.contains_key("Downloads/ToolSetup.exe"), "{:?}", index.again);
+    assert!(!index.again.keys().any(|k| k.starts_with("Games/Old") || k.starts_with("Pictures")), "{:?}", index.again);
+    assert_eq!(index.again["Downloads/kit.tar.gz"], "Download it again from https://example.invalid/kit.tar.gz");
+    assert!(index.again.contains_key("Downloads/kit"), "{:?}", index.again);
+    let listed = git(&w.bare(), &["show", "main:manifest/files/testbox-again.md"]);
+    assert!(listed.find(game).unwrap() < listed.find("Games/mods").unwrap() && listed.find("Games/mods").unwrap() < listed.find("ToolSetup").unwrap(), "{listed}");
+}
+
 #[test]
 fn unchanged_files_are_not_sent_again_and_deleted_ones_are_kept() {
     let w = world("again");
     fill_home(&w);
     project(&w);
-    w.save(false);
-    assert!(w.save(true).0);
+    w.ready();
+    assert!(w.save().0);
     let (first, head) = (w.uploads(), git(&w.bare(), &["rev-parse", "main"]));
 
-    let (ok, e) = w.save(false);
+    let (ok, e) = w.save();
     assert!(ok && w.uploads() == first && summary(&e)["pieces"] == 0, "{e:?}");
     assert_eq!(git(&w.bare(), &["rev-parse", "main"]), head, "nothing changed, so nothing was committed");
 
@@ -539,16 +908,18 @@ fn unchanged_files_are_not_sent_again_and_deleted_ones_are_kept() {
     w.put("Pictures/new.raw", &binary("NEWPLAINTEXT", 500));
     fs::remove_file(w.home.join("Pictures/small.raw")).unwrap();
     fs::remove_file(w.home.join("toplevel.txt")).unwrap();
-    // a file that now holds a secret is no longer sent, and its copy leaves the folder
+    // a file that outgrew the repository goes encrypted, and its old plain copy goes with it
+    w.put("Documents/empty.txt", "no longer small\n".repeat(70_000).as_bytes());
+    // a file that now holds a secret goes encrypted, and its plain copy leaves the folder
     w.put("Documents/run.sh", format!("TOKEN={}\n", secret()).as_bytes());
-    let (ok, e) = w.save(false);
-    assert!(ok && w.uploads() == first + 1, "{e:?}");
+    let (ok, e) = w.save();
+    assert!(ok && w.uploads() > first, "{e:?}");
     let listed = git(&w.bare(), &["ls-tree", "-r", "--name-only", "main"]);
-    assert!(listed.contains("files/toplevel.txt") && !listed.contains("files/Documents/run.sh"), "{listed}");
+    assert!(listed.contains("files/toplevel.txt") && !listed.contains("files/Documents/run.sh") && !listed.contains("files/Documents/empty.txt"), "{listed}");
     assert_eq!(git(&w.bare(), &["show", "main:files/Documents/notes.txt"]), "changed");
-    assert!(!has(&w.pushed(), &secret()));
+    assert!(!has(&w.pushed(), &secret()) && has(&w.opened(), &secret()));
     let index = w.index();
-    assert!(index.files["toplevel.txt"].gone.is_some() && index.files["Pictures/small.raw"].gone.is_some() && !index.files.contains_key("Documents/run.sh"));
+    assert!(index.files["toplevel.txt"].gone.is_some() && index.files["Pictures/small.raw"].gone.is_some() && index.files["Documents/run.sh"].git.is_none());
 
     let (ok, e) = w.restore("all", true, false);
     assert!(ok, "{e:?}");
@@ -562,11 +933,11 @@ fn unchanged_files_are_not_sent_again_and_deleted_ones_are_kept() {
 fn an_edited_copy_in_the_repository_is_never_written_over() {
     let w = world("edited");
     w.put("Documents/notes.txt", b"one\n");
-    w.save(false);
-    assert!(w.save(true).0);
+    w.ready();
+    assert!(w.save().0);
     w.put("Home/files/Documents/notes.txt", b"edited inside the repository\n");
     w.put("Documents/notes.txt", b"two\n");
-    let (ok, e) = w.save(false);
+    let (ok, e) = w.save();
     assert!(ok, "{e:?}");
     assert_eq!(fs::read(w.home.join("Home/files/Documents/notes.txt")).unwrap(), b"edited inside the repository\n");
     assert!(w.index().files["Documents/notes.txt"].git.is_none(), "the new version goes encrypted instead");
@@ -579,43 +950,53 @@ fn an_edited_copy_in_the_repository_is_never_written_over() {
 fn a_public_or_foreign_repository_gets_nothing() {
     let w = world("refused");
     fill_home(&w);
-    w.save(false);
-    let head = git(&w.bare(), &["rev-parse", "main"]);
-    let nothing = |words: &str| {
-        let (ok, e) = w.save(true);
-        assert!(!ok && said(&e, words), "{words}: {e:?}");
-        assert_eq!(w.uploads(), 0);
-        assert_eq!(git(&w.bare(), &["rev-parse", "main"]), head);
-        assert_eq!(git(&w.home.join("Home"), &["rev-parse", "main"]), head, "nothing was committed either");
-    };
-    w.hub.lock().unwrap().private = false;
-    nothing("is public");
-    w.hub.lock().unwrap().private = true;
-    w.hub.lock().unwrap().owner = "someone-else".into();
-    nothing("your own private repository");
-    w.hub.lock().unwrap().owner = "ada".into();
     let repo = w.home.join("Home");
-    git(&repo, &["config", "remote.origin.pushurl", "https://example.invalid/ada/home.git"]);
-    nothing("not on GitHub");
-    git(&repo, &["config", "--unset", "remote.origin.pushurl"]);
-    git(&repo, &["remote", "set-url", "origin", &format!("file://{}", w.root.join("git/eve/home.git").display())]);
-    nothing("not a repository of the GitHub account");
+    let nothing = |words: &str| {
+        let (head, sent) = (git(&repo, &["rev-parse", "main"]), git(&w.bare(), &["rev-parse", "main"]));
+        for set_up in [true, false] {
+            w.types(&[PASS, PASS]);
+            let (ok, e) = if set_up { w.set_up() } else { w.save() };
+            assert!(!ok && said(&e, words), "{words}: {e:?}");
+            assert_eq!(w.uploads(), 0);
+            assert_eq!(git(&w.bare(), &["rev-parse", "main"]), sent);
+            assert_eq!(git(&repo, &["rev-parse", "main"]), head, "nothing was committed either");
+        }
+    };
+    let refusals = |nothing: &dyn Fn(&str)| {
+        w.hub.lock().unwrap().private = false;
+        nothing("is public");
+        w.hub.lock().unwrap().private = true;
+        w.hub.lock().unwrap().owner = "someone-else".into();
+        nothing("your own private repository");
+        w.hub.lock().unwrap().owner = "ada".into();
+        let url = git(&repo, &["remote", "get-url", "origin"]);
+        git(&repo, &["config", "remote.origin.pushurl", "https://example.invalid/ada/home.git"]);
+        nothing("not on GitHub");
+        git(&repo, &["config", "--unset", "remote.origin.pushurl"]);
+        git(&repo, &["remote", "set-url", "origin", &format!("file://{}", w.root.join("git/eve/home.git").display())]);
+        nothing("not a repository of the GitHub account");
+        git(&repo, &["remote", "set-url", "origin", &url]);
+    };
+    refusals(&nothing);
+    // and the same once it is set up
+    w.ready();
+    refusals(&nothing);
 }
 
 #[test]
 fn a_repository_made_public_midway_gets_no_more_and_a_failed_upload_is_tried_again() {
     let w = world("broken");
     fill_home(&w);
-    w.save(false);
+    w.ready();
     w.hub.lock().unwrap().broken_uploads = true;
-    let (ok, e) = w.save(true);
+    let (ok, e) = w.save();
     assert!(!ok && w.uploads() == 0, "{e:?}");
     // the list never names what did not arrive
     let index = w.index();
     assert!(index.pieces.is_empty() && index.files.values().all(|f| f.parts.is_empty()));
     assert!(!w.root.join("share/hestia/files-save-work").exists());
     w.hub.lock().unwrap().broken_uploads = false;
-    let (ok, e) = w.save(false);
+    let (ok, e) = w.save();
     assert!(ok, "{e:?}");
     assert!(w.verify(true).0);
 
@@ -635,7 +1016,7 @@ fn a_repository_made_public_midway_gets_no_more_and_a_failed_upload_is_tried_aga
     w.hub.lock().unwrap().assets.remove(&id);
     assert!(!w.verify(false).0);
     // the next save notices and sends it again
-    let (ok, e) = w.save(false);
+    let (ok, e) = w.save();
     assert!(ok && said(&e, "sent again"), "{e:?}");
     assert!(w.verify(true).0);
 }
@@ -647,17 +1028,17 @@ fn what_cannot_be_read_is_said_and_keeps_what_was_saved_before() {
     w.put("Documents/my file.py", b"password = defaults_for_login_first\n");
     w.put("Documents/token_reader.py", b"def read(): pass\n");
     let proj = project(&w);
-    w.save(false);
-    let (ok, e) = w.save(true);
+    w.ready();
+    let (ok, e) = w.save();
     assert!(ok, "{e:?}");
     let index = w.index();
-    assert!(index.files.contains_key("Documents/token_reader.py"), "code named for what it handles is saved");
+    assert!(index.files["Documents/token_reader.py"].git.is_some(), "code named for what it handles is saved as it is");
     fs::set_permissions(w.home.join("Documents/shut"), fs::Permissions::from_mode(0o000)).unwrap();
     let config = fs::read(proj.join(".git/config")).unwrap();
     fs::write(proj.join(".git/config"), "[broken").unwrap();
     // code in a file with a space in its name is read as code by the push gate too
     w.put("Documents/my file.py", b"password = defaults_for_login_second\n");
-    let (ok, e) = w.save(false);
+    let (ok, e) = w.save();
     fs::set_permissions(w.home.join("Documents/shut"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(proj.join(".git/config"), config).unwrap();
     assert!(!ok && said(&e, "Documents/shut could not be read") && said(&e, "code/proj could not be read"), "{e:?}");
@@ -670,8 +1051,8 @@ fn what_cannot_be_read_is_said_and_keeps_what_was_saved_before() {
 fn a_list_from_github_cannot_write_outside_or_into_hidden_places() {
     let w = world("evil");
     w.put("Documents/notes.txt", b"one\n");
-    w.save(false);
-    assert!(w.save(true).0);
+    w.ready();
+    assert!(w.save().0);
     let repo = w.home.join("Home");
     let at = repo.join("manifest/files/testbox.jsonl");
     let mut text = fs::read_to_string(&at).unwrap();
@@ -679,15 +1060,21 @@ fn a_list_from_github_cannot_write_outside_or_into_hidden_places() {
     for evil in ["../escaped.txt", ".bashrc", "/abs.txt", "Documents/.git/hooks/pre-commit", "linked/escaped.txt"] {
         text.push_str(&format!("{}\n", line.replace("Documents/notes.txt", evil)));
     }
+    // the same, called a chat
+    for evil in ["../escaped-chat.txt", "/abs-chat.txt", ".ssh/authorized_keys"] {
+        text.push_str(&format!("{}\n", line.replace("Documents/notes.txt", evil).replace("\"exec\":false", "\"exec\":false,\"chat\":true")));
+    }
+    // and a repository to clone from somewhere that runs commands
+    text.push_str("{\"type\":\"history\",\"path\":\"made\",\"key\":\"\",\"size\":0,\"sha256\":\"\",\"parts\":[],\"head\":null,\"origin\":null,\"whole\":true,\"clone\":\"ext::sh -c touch% /tmp/hestia-never\"}\n");
     fs::write(&at, text).unwrap();
     commit(&repo, "tampered");
     fs::create_dir_all(w.root.join("back")).unwrap();
     fs::create_dir_all(w.root.join("elsewhere")).unwrap();
     std::os::unix::fs::symlink(w.root.join("elsewhere"), w.root.join("back/linked")).unwrap();
     let (ok, e) = w.restore("back", true, false);
-    assert!(ok, "{e:?}");
+    assert!(!ok && said(&e, "not one that is cloned from"), "{e:?}");
     assert!(w.root.join("back/Documents/notes.txt").is_file());
-    for none in ["escaped.txt", "back/.bashrc", "back/abs.txt", "back/Documents/.git", "elsewhere/escaped.txt"] {
+    for none in ["escaped.txt", "escaped-chat.txt", "back/.bashrc", "back/abs.txt", "back/abs-chat.txt", "back/.ssh", "back/Restored AI chats/ssh", "back/Documents/.git", "elsewhere/escaped.txt", "back/made/.git"] {
         assert!(!w.root.join(none).exists(), "{none}");
     }
 }

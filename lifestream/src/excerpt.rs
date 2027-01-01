@@ -236,20 +236,25 @@ fn plain(head: &[u8]) -> Option<&str> {
     (!text.contains('\0') && odd * 50 <= text.len()).then(|| text.trim_start_matches('\u{FEFF}'))
 }
 
-/// What is taken from `head`/`text`: nothing at all if anything looks like a secret, else its cleaned beginning.
-fn excerpt(head: &[u8], text: &str) -> Option<String> {
+/// Does the text give a password, recovery code or PIN in words?
+pub(crate) fn says_password(text: &str) -> bool {
     static PASSWORD: OnceLock<regex::Regex> = OnceLock::new();
     let password = PASSWORD.get_or_init(|| {
         // a PIN is digits: `pin = 13` in a program is a wire, not a secret
         regex::Regex::new(r"(?i)(?:pass(?:word|wd|phrase|code)|\bpwd\b|recovery (?:code|key|phrase)s?|backup codes?|seed phrase)\s*(?:is\b|[:=])\s*\S|\bpin(?: code| number)?\s*(?:is\b|[:=])\s*\d{4}").expect("the rule compiles")
     });
+    password.is_match(text)
+}
+
+/// What is taken from `head`/`text`: nothing at all if anything looks like a secret, else its cleaned beginning.
+fn excerpt(head: &[u8], text: &str) -> Option<String> {
     let text: String = text.chars().take(HEAD).collect();
     let mut clean = crate::bundle::clean(&text, PER_FILE);
     // the scanner reads by lines, and joining the lines can hide or make a match: both forms are checked, and all that was read
     if !secrets::scan(head).is_empty() || !secrets::scan(text.as_bytes()).is_empty() || !secrets::scan(clean.as_bytes()).is_empty() {
         return None;
     }
-    if password.is_match(&text) || password.is_match(&clean) {
+    if says_password(&text) || says_password(&clean) {
         return None;
     }
     cut(&mut clean, PER_FILE);

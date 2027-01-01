@@ -388,15 +388,12 @@ without history.
 ### Keeping all your files in your home repository (`lifestream files save`)
 
 ```
+lifestream files setup                      # once: choose the passphrase that protects your files
 lifestream files save                       # dry run: what would be kept. No network, nothing created.
-lifestream files save --yes                 # first time: makes your recovery key, and sends nothing
-lifestream files key show                   # save a copy of the key somewhere other than this computer
-lifestream files save --yes --key-saved     # sends
-lifestream files save --yes                 # later runs: only what is new or changed
+lifestream files save --yes                 # sends; later runs send only what is new or changed. Asks nothing.
 lifestream files verify [--full]            # is it all there? --full downloads and opens every piece
 lifestream files restore [--yes]            # dry run unless --yes; --to DIR, --path FILE_OR_FOLDER, --from COMPUTER,
-                                            # --skip-deleted, --key-stdin
-lifestream files key use < key.txt          # on a new computer: put your saved key in its keyring
+                                            # --skip-deleted
 ```
 
 Everything goes to the **home repository** (sign in and create it first):
@@ -404,41 +401,71 @@ Everything goes to the **home repository** (sign in and create it first):
 | What | Where it goes |
 |---|---|
 | text files up to 1 MiB (code, documents) | committed as they are under `files/<path from home>`, so you can browse them on GitHub |
-| everything else: photos, video, archives, saves, larger text | encrypted on your computer, attached to releases of the home repository in pieces of 1 GiB |
-| a repository with work GitHub lacks | its files as above, plus its history as an encrypted git bundle |
-| a repository GitHub has in full | not copied: `git clone` is written down |
-| installers, images, models, Steam games | not copied: how to get each again is written down |
+| everything else: photos, video, saved games, design files, larger text | encrypted on your computer, attached to releases of the home repository in pieces of 1 GiB |
+| what looks like it holds a secret or something private | **only encrypted**, whatever its size |
+| AI chat transcripts | **only encrypted**, listed apart; restored into `Restored AI chats/` |
+| a repository with a remote | only what the remote lacks: changed and new files, and the unsent commits as an encrypted git bundle |
+| a repository without a remote | its files as above, plus its history as an encrypted git bundle |
+| what can be downloaded again | not copied: how to get each again is written down |
 
-`manifest/files/<computer>.jsonl` lists every file, its size and hash, and which piece holds it;
-`<computer>-again.md` lists what was not saved because it can be got again. Text stops going into the repository at three
-quarters of its size budget (`lifestream repo-size`) and is encrypted instead.
+**The passphrase.** `files setup` asks you for one, twice, at the terminal (never as an argument, variable or file), and
+refuses a weak one. It makes a recovery key and puts it in the home repository (`manifest/files/recovery-key.age`), locked
+with the passphrase. Saving uses only the key's public half, so it asks nothing. Restoring (and `verify --full`) asks for
+the passphrase; on a new computer you need only your GitHub sign-in and it. **Without the passphrase nobody can open the
+encrypted files, GitHub and you included.** There is no reset. Keep it in a password manager. Because the locked key is in
+the repository, the passphrase is what protects the files from anyone who gets a copy: use a long one.
 
-**The recovery key** opens the encrypted files. It is made on the first `--yes`, kept in your system keyring, and printed
-only by `files key show`; it is never written to the repository or a log. Nothing at all is sent until you pass
-`--key-saved`. **Without the key nobody can open the encrypted files, GitHub and you included.** It is an
-[age](https://age-encryption.org) post-quantum identity, and each downloaded piece also opens with `age` 1.3 or newer.
+The key is an [age](https://age-encryption.org) post-quantum identity locked with age's passphrase encryption, so
+`age` 1.3 or newer opens the key and then each downloaded piece without Hestia.
 
-**What is never sent, encrypted or not:** private places (keys, sign-ins, passwords, and your own `sensitive = true`
-rules), AI chat transcripts, files in which the secret scanner finds something, files git is told to ignore, and build
-output. Each is named in the output. A file that changes while it is being sent waits for the next run.
+**Repositories.** "What the remote lacks" is judged from what was last fetched or pushed (the remote is not contacted).
+A branch whose content is already there (merged, squashed or rebased) does not count, nor do changes of line endings or
+permissions alone, or a tool's scratch files. Restoring clones the repository again from its remote and puts your work
+back into it; if the folder is already there it is left alone, and what it lacks goes beside it in `<folder>.saved-changes`
+and `<folder>.unsent.bundle`.
+
+**Not saved, only listed.** Installers and disk images; program and game installation folders wherever they are; game mods;
+Windows programs inside Wine or Proton; files a browser says it downloaded (archives, programs, models and the like, never
+pictures, video or documents), and what was unpacked from such an archive. Saved games, screenshots, recordings,
+documents, design files and your own projects are kept even inside such a folder, and so is whatever Hestia is not sure
+of. The dry run lists what is left out, biggest first, with sizes. To keep one anyway, add it to the home repository's
+`manifest/rules.toml`:
+
+```
+[[rule]]
+keep = true
+path = "Games/SomeGame"
+```
+
+**AI chats** are also taken from the assistants' hidden folders: transcripts and typed history under `~/.claude`,
+`~/.codex` and `~/.gemini`, never their sign-ins or settings.
+
+**What is never sent, encrypted or not:** sign-in stores and keyrings, browser profiles, SSH and GPG private key folders,
+Hestia's own data, your own `sensitive = true` rules, a file whose name is itself a secret, files git is told to ignore
+(except secrets and chats), and build output. A file that changes while it is being sent waits for the next run.
 
 Marking something private later stops it being sent; what was sent before stays in the repository's history and releases.
 
 **Safety.** Before every upload and push GitHub must say the repository is private and yours. Nothing on your computer is
 deleted or changed, except that Hestia replaces its own unedited copies under `files/`. `restore` never overwrites a file
-and never writes into a hidden folder of the destination. A file you delete stays saved; `restore` brings it back unless
-you pass `--skip-deleted`.
+of yours and never writes into a hidden folder of the destination. A file you delete stays saved; `restore` brings it back
+unless you pass `--skip-deleted`.
 
-**Output.** One JSON line each, with a plain `message`: `would_save` per top folder and `would_save_history` (dry run);
-`uploaded`, `refused`, `failed`, `lost`; then `summary`. Exit code 1 when something that should be saved was not.
+**Output.** One JSON line each, with a plain `message`: `would_save` per top folder, `would_save_chats`,
+`would_save_history` and `again` (dry run); `uploaded`, `refused`, `failed`, `lost`; then `summary`. Exit code 1 when
+something that should be saved was not.
 
 **Limits.**
 - Nothing runs this by itself yet: run `files save --yes` to bring the copy up to date.
-- Hidden folders of the home folder (app data and many game saves), hidden folders under `~/snap`, symlinks, empty folders,
-  git submodule contents and file names that are not UTF-8 are **not** saved.
-- The scanner cannot look inside compressed files or recognise a chat saved as ordinary text.
-- A changed large file is uploaded again whole, and older pieces stay in the releases: Hestia deletes nothing there.
-- Saving a repository's history needs free disk space for a temporary copy of it; other files need at most one piece.
+- Hidden folders of the home folder (app data and many game saves, including Steam's usual Proton folders), apart from
+  the assistants' chats, hidden folders under `~/snap`, symlinks, empty folders, git submodule contents and file names
+  that are not UTF-8 are **not** saved.
+- Telling a program folder or a secret from your own files is a judgement: read the dry run before the first save.
+- Restoring a repository that was saved as changes only needs its remote to still be there and open to you.
+- The names of files, also of the encrypted ones, are listed in `manifest/files/` in your private repository.
+- A changed large file (a growing chat too) is uploaded again whole, and older pieces stay in the releases: Hestia
+  deletes nothing there.
+- Saving a repository's history needs free disk space for a temporary copy of what is sent.
 
 ## The whole computer (`lifestream survey`)
 

@@ -1,26 +1,32 @@
 //! "Your files" (#362, slice 3): `lifestream files save` keeps everything of the person's that would be lost with this drive
-//! in their private home repository. A dry run unless `--yes`.
+//! in their private home repository. A dry run unless `--yes`. `lifestream files setup` is run once before it.
 //!
 //!  * Small text files (code, documents) are committed as they are under `files/<path from home>`.
-//!  * Everything else is encrypted on this computer and attached to releases of the same repository, in pieces.
-//!  * The history of a repository GitHub does not have in full goes as an encrypted git bundle.
+//!  * Everything else is encrypted on this computer and attached to releases of the same repository, in pieces: larger and
+//!    binary files, what looks like it holds a secret or something private, and AI chat transcripts.
+//!  * A repository with a remote is not copied: only what the remote lacks (`unsent.rs`).
 //!  * `manifest/files/<computer>.jsonl` says where each file is.
 //!
 //! Rules enforced here:
-//!  * Never sent, encrypted or not: private places (`deny.rs` and the person's own rules), AI chat transcripts, files that
-//!    look like they hold a secret (the recovery key among them), what git is told to ignore, build output, and what can be
-//!    downloaded again (how to get it is written down instead).
-//!  * What is scanned is what is sent: a file that changed between the look and the sending is left for next time.
+//!  * Never sent, encrypted or not: sign-in stores and keyrings, browser profiles, SSH and GPG key folders, Hestia's own
+//!    data, what the person marked `sensitive = true`, build output, and what can be downloaded again (how to get it is
+//!    written down instead) (`worth.rs`).
+//!  * Secrets and chats are never a plain file in git, and their contents are in no list, message or log.
+//!  * What is looked at is what is sent: a file that changed between the look and the sending is left for next time.
 //!  * Before every upload and push, GitHub confirms the repository is private and the signed-in person's own.
-//!  * Nothing is uploaded until the person says they saved a copy of the recovery key.
+//!  * Saving needs only the public half of the recovery key; the passphrase is asked only to set up and to restore.
 //!  * Nothing of the person's is changed or removed. Under `files/` only Hestia's own unedited copies are replaced.
 
-use crate::auth::{emit, whoami, Endpoints, Store, StoreErr};
-use crate::files::{self, From, Kind};
+use crate::auth::{emit, whoami, Endpoints};
+use crate::passphrase::{self, Ask};
 use crate::push::{self, Work};
+use crate::unsent::{self, Look as Repository, Unsaved};
 pub use crate::vault::PIECE;
-use crate::vault::{self, hex, http, sha256, FileEntry, HistoryEntry, Hub, Index, Key, Part, PieceEntry, PieceWriter, Repo, COPIES, INDEX_DIR};
-use crate::{coverage, reposize, secrets};
+use crate::vault::{self, hex, http, sha256, FileEntry, HistoryEntry, Hub, Index, Key, Part, PieceEntry, PieceWriter, Repo, COPIES, INDEX_DIR, KEY_FILE, PUBLIC_FILE};
+use crate::worth::{self, Left};
+use crate::files::{From, Kind};
+use crate::{coverage, files, reposize, secrets};
+use age::secrecy::ExposeSecret;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,7 +35,7 @@ use std::fs;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Text files up to this size go into the repository as they are.
@@ -39,6 +45,7 @@ const CHUNK: usize = 1 << 20;
 const BATCH: usize = 5000;
 /// Lines of one kind printed before the rest are only counted.
 const SHOWN: usize = 200;
+const SET_UP_FIRST: &str = "Run `lifestream files setup` first: it chooses the passphrase that protects your files. Nothing has been sent.";
 
 /// Where GitHub and git are, who may use them, and what a test replaces.
 pub struct Ctx<'a> {
@@ -49,8 +56,10 @@ pub struct Ctx<'a> {
     pub exe: &'a Path,
     /// `<share>/hestia`
     pub data: &'a Path,
-    /// where the recovery key is kept
-    pub key: &'a dyn Store,
+    /// who types the passphrase
+    pub ask: &'a dyn Ask,
+    /// how much work one guess at the passphrase takes
+    pub work_factor: u8,
     /// this computer's name
     pub machine: &'a str,
     /// plaintext bytes per piece
@@ -64,37 +73,6 @@ pub fn machine_name() -> String {
     Some(crate::machine::slug(&crate::machine::probe("").name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "this-computer".into())
 }
 
-// ---- the recovery key --------------------------------------------------------------------------------------------
-
-fn keyring_said(e: StoreErr) -> anyhow::Error {
-    match e {
-        StoreErr::NoKeyring => anyhow!("there is no system keyring to keep the recovery key in"),
-        StoreErr::Other(m) => anyhow!("the keyring said: {m}"),
-    }
-}
-
-/// `files key show`: the one place the key is ever printed.
-pub fn key_show(out: &mut dyn Write, store: &dyn Store) -> Result<()> {
-    let Some(key) = store.get().map_err(keyring_said)? else { bail!("there is no recovery key yet: it is made on the first `lifestream files save --yes`") };
-    writeln!(out, "# Hestia's recovery key. Keep a copy somewhere other than this computer (a password manager, or on paper).")?;
-    writeln!(out, "# Anyone with it and your repository can open your files; without it nobody can, not even you.")?;
-    writeln!(out, "{}", Key::parse(&key)?.secret())?;
-    Ok(())
-}
-
-/// `files key use`: keep a saved key in this computer's keyring. A different one already there is never replaced.
-pub fn key_use(out: &mut dyn Write, store: &dyn Store, text: &str) -> Result<()> {
-    let key = Key::parse(text)?;
-    if let Some(old) = store.get().map_err(keyring_said)? {
-        if Key::parse(&old).is_ok_and(|o| o.recipient() != key.recipient()) {
-            bail!("a different recovery key is already in the keyring, and it was kept");
-        }
-    }
-    store.set(&key.secret()).map_err(keyring_said)?;
-    emit(out, json!({"event": "key_kept", "message": "The recovery key is in your keyring."}));
-    Ok(())
-}
-
 // ---- what there is to save ---------------------------------------------------------------------------------------
 
 struct Source {
@@ -103,14 +81,20 @@ struct Source {
     /// nanoseconds
     mtime: i64,
     exec: bool,
+    /// a chat transcript by where it was found
+    chat: bool,
+    /// part of a repository that has its own place: never moved to the chats
+    stays: bool,
+    /// a change in a repository that is otherwise cloned again
+    repo: Option<String>,
 }
 
 struct Gathered {
     sources: Vec<Source>,
-    /// repositories with work GitHub lacks
-    histories: Vec<String>,
-    /// not saved because it can be got again: path to how
-    again: BTreeMap<String, String>,
+    /// repositories with something their remote lacks
+    repos: Vec<(String, Unsaved)>,
+    /// not saved because it can be got again
+    again: BTreeMap<String, Left>,
     /// never sent, and why
     refused: BTreeMap<String, &'static str>,
     /// folders and repositories that could not be read: what was saved from them before is left as it is
@@ -122,43 +106,8 @@ fn split0(b: &[u8]) -> impl Iterator<Item = String> + '_ {
     b.split(|x| *x == 0).filter(|p| !p.is_empty()).filter_map(|p| std::str::from_utf8(p).ok().map(str::to_string))
 }
 
-/// Names that are not text are dropped by `split0`; how many.
-fn not_text(b: &[u8]) -> u64 {
-    b.split(|x| *x == 0).filter(|p| std::str::from_utf8(p).is_err()).count() as u64
-}
-
-/// The files of one repository: what git tracks and what it has not been told to ignore. In the home repository, only what
-/// git does not already keep there.
-fn repo_files(home: &Path, rel: &str, is_home: bool, rels: &mut BTreeSet<String>, again: &mut BTreeMap<String, String>, unreadable_names: &mut u64) -> Result<()> {
-    let dir = home.join(rel);
-    let list = |args: &[&str]| {
-        let mut c = push::theirs(&dir);
-        c.args(args);
-        vault::run(c, b"").with_context(|| format!("git cannot read {rel}"))
-    };
-    let tracked = list(if is_home { &["ls-files", "-z", "-m"] } else { &["ls-files", "-z"] })?;
-    let others = list(&["ls-files", "-z", "--others", "--exclude-standard"])?;
-    *unreadable_names += not_text(&tracked) + not_text(&others);
-    // the home repository's own parts are Hestia's to keep
-    let own = |p: &str| is_home && ["files/", "machines/", "applications/", "manifest/files/", "hestia/"].iter().any(|o| p.starts_with(o));
-    rels.extend(split0(&tracked).filter(|p| !own(p)).map(|p| format!("{rel}/{p}")));
-    for p in split0(&others).filter(|p| !own(p) && !p.ends_with('/')) {
-        let full = dir.join(&p);
-        let built = full.ancestors().skip(1).take_while(|d| *d != dir).any(files::build_output);
-        if built || p.split('/').any(|c| c == ".claude" || files::REBUILT.contains(&c)) {
-            continue;
-        }
-        let name = p.rsplit('/').next().unwrap_or(&p);
-        if let Some(what) = files::downloaded(name) {
-            again.insert(format!("{rel}/{p}"), format!("Download the {what} {name} again"));
-        } else {
-            rels.insert(format!("{rel}/{p}"));
-        }
-    }
-    Ok(())
-}
-
 /// Leave out what a `.gitignore` in a folder without git names. Git itself decides, in a scratch repository elsewhere.
+/// What holds secrets or chats stays: nothing else has it.
 fn unignored(home: &Path, loose: Vec<String>) -> Result<Vec<String>> {
     let mut by_top: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut out = Vec::new();
@@ -186,7 +135,7 @@ fn unignored(home: &Path, loose: Vec<String>) -> Result<Vec<String>> {
         })();
         let _ = fs::remove_dir_all(&scratch);
         let kept = kept?;
-        out.extend(rels.into_iter().filter(|r| kept.contains(r)));
+        out.extend(rels.into_iter().filter(|r| kept.contains(r) || crate::looks_secret(r.rsplit('/').next().unwrap_or(r)) || worth::is_chat(r, b"")));
     }
     Ok(out)
 }
@@ -196,55 +145,114 @@ fn source(home: &Path, dev: u64, rel: &str) -> Option<Source> {
     let full = home.join(rel);
     let m = fs::symlink_metadata(&full).ok()?;
     let straight = fs::canonicalize(full.parent()?).ok()? == full.parent()?;
-    (m.is_file() && m.dev() == dev && straight).then(|| Source { rel: rel.to_string(), size: m.len(), mtime: m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec()), exec: m.mode() & 0o111 != 0 })
+    (m.is_file() && m.dev() == dev && straight).then(|| Source { rel: rel.to_string(), size: m.len(), mtime: m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec()), exec: m.mode() & 0o111 != 0, chat: false, stays: false, repo: None })
 }
 
-/// `home` is canonical.
-fn gather(home: &Path, me: Option<&str>) -> Result<Gathered> {
+/// The files of the home repository that git does not already keep there.
+fn home_files(home: &Path, rel: &str, unreadable_names: &mut u64) -> Result<(Vec<String>, unsent::Untracked)> {
+    let mut c = push::theirs(&home.join(rel));
+    c.args(["ls-files", "-z", "-m"]);
+    let tracked = vault::run(c, b"").with_context(|| format!("git cannot read {rel}"))?;
+    let mut loose = unsent::untracked(home, rel, unreadable_names)?;
+    // its own parts are Hestia's to keep
+    let own = |p: &str| ["files/", "machines/", "applications/", "manifest/files/", "hestia/"].iter().any(|o| p.starts_with(o));
+    loose.files.retain(|p| !own(p));
+    loose.chats.retain(|p| !own(p));
+    loose.again.retain(|(p, _, _)| !own(p));
+    Ok((split0(&tracked).filter(|p| !own(p)).collect(), loose))
+}
+
+/// `home` is canonical. `scratch` is a folder that does not matter, for git's workings.
+fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
     let mine = files::own_rules(home)?;
+    // a hidden folder is never restored into, so keeping one would be a promise that cannot be kept
+    let keep: Vec<String> = files::keep_rules(home)?.into_iter().filter(|k| !k.starts_with('.')).collect();
+    let kept = |rel: &str| coverage::covered_by(&keep, rel);
     let listing = files::listing(home, me)?;
     let home_repo = files::home_repo_rel(home);
-    let mut g = Gathered { sources: vec![], histories: vec![], again: BTreeMap::new(), refused: BTreeMap::new(), unread: listing.unread, unreadable_names: listing.unreadable_names };
-    let mut loose = listing.files;
-    for (rel, is_dir) in listing.withheld {
-        match push::never(&rel, &mine) {
-            // a source file may be named for what it handles (`tokenizer.py`): its contents are read, as in a repository
-            None if !is_dir && secrets::is_code(&rel) => loose.push(rel),
-            why => {
-                g.refused.insert(rel, why.unwrap_or("a private place (keys, sign-ins or passwords)"));
-            }
-        }
+    let mut g = Gathered { sources: vec![], repos: vec![], again: BTreeMap::new(), refused: BTreeMap::new(), unread: listing.unread, unreadable_names: listing.unreadable_names };
+    for (rel, _) in listing.withheld {
+        g.refused.insert(rel.clone(), worth::never(&rel, &mine).unwrap_or(worth::PRIVATE));
     }
-    let mut rels: BTreeSet<String> = unignored(home, loose)?.into_iter().collect();
+    let mut loose = listing.files;
+    // path to (a chat, stays in its repository)
+    let mut rels: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    let left = |bytes: u64, how: String| Left { bytes, how };
     for item in listing.items {
+        let path = item.path;
         match (item.from, item.kind) {
-            (From::Repo, _) if home_repo.as_deref() == Some(&item.path) => repo_files(home, &item.path, true, &mut rels, &mut g.again, &mut g.unreadable_names)?,
-            // one repository git cannot read does not stop the rest
-            (From::Repo, Kind::Project) => match repo_files(home, &item.path, false, &mut rels, &mut g.again, &mut g.unreadable_names) {
-                Ok(()) => g.histories.push(item.path),
-                Err(_) => g.unread.push(item.path),
-            },
-            (From::Repo, Kind::Saved) => {
-                let how = files::origin(&home.join(&item.path)).map_or(item.why, |u| format!("git clone {u}"));
-                g.again.insert(item.path, how);
+            (From::Repo, _) if home_repo.as_deref() == Some(&path) => {
+                let (tracked, loose) = home_files(home, &path, &mut g.unreadable_names)?;
+                rels.extend(tracked.into_iter().chain(loose.files).map(|p| (format!("{path}/{p}"), (false, false))));
+                rels.extend(loose.chats.into_iter().map(|p| (format!("{path}/{p}"), (true, false))));
+                g.again.extend(loose.again.into_iter().map(|(p, size, how)| (format!("{path}/{p}"), left(size, how))));
             }
-            (From::Repo | From::File(_) | From::Unpacked | From::Store, Kind::Download) => {
-                g.again.insert(item.path, item.why);
+            (From::Repo, _) => {
+                let overlaps = keep.iter().any(|k| coverage::covered_by(std::slice::from_ref(&path), k) || coverage::covered_by(std::slice::from_ref(k), &path));
+                // one repository git cannot read does not stop the rest
+                match unsent::look(home, &path, &mine, scratch, overlaps) {
+                    Ok(Repository::Clean { url, again, chats }) => {
+                        rels.extend(chats.into_iter().map(|p| (format!("{path}/{p}"), (true, false))));
+                        g.again.extend(again.into_iter().map(|(p, size, how)| (format!("{path}/{p}"), left(size, how))));
+                        g.again.insert(path, left(item.bytes, format!("git clone {url}")));
+                    }
+                    Ok(Repository::Save(u)) => {
+                        g.unreadable_names += u.unreadable_names;
+                        g.again.extend(u.again.iter().map(|(p, size, how)| (format!("{path}/{p}"), left(*size, how.clone()))));
+                        g.repos.push((path, *u));
+                    }
+                    Err(_) => g.unread.push(path),
+                }
+            }
+            (From::File(_), Kind::Download) => {
+                g.again.insert(path, left(item.bytes, item.why));
+            }
+            // a folder named like a release that holds sources may be the person's own: when unsure it is saved
+            (From::Unpacked, Kind::Download) if worth::own_project(home, &path) => loose.extend(worth::files_under(home, &path, &mine)),
+            (From::Unpacked | From::Store, Kind::Download) => {
+                let (theirs, bytes) = worth::theirs_in(home, &path, &mine, &kept);
+                loose.extend(theirs);
+                g.again.insert(path, left(bytes, item.why));
             }
             _ => {}
         }
     }
+    let (loose, downloads) = worth::sort_out(home, unignored(home, loose)?, &kept);
+    g.again.extend(downloads);
+    for rel in loose {
+        rels.entry(rel).or_insert((false, false));
+    }
+    let (chats, unread) = worth::assistant_chats(home, &mine);
+    g.unread.extend(unread);
+    rels.extend(chats.into_iter().map(|c| (c, (true, false))));
+    // what the person said to keep, however it looked
+    for k in &keep {
+        for rel in worth::files_under(home, k, &mine) {
+            rels.entry(rel).or_insert((false, false));
+        }
+    }
+    g.again.retain(|p, how| !kept(p) && worth::never(p, &mine).is_none() && secrets::scan(how.how.as_bytes()).is_empty());
+
+    let mut partial: Vec<&str> = Vec::new();
+    for (root, u) in &g.repos {
+        if u.url.is_some() {
+            partial.push(root);
+        }
+        rels.extend(u.files.iter().map(|p| (format!("{root}/{p}"), (false, true))));
+        rels.extend(u.chats.iter().map(|p| (format!("{root}/{p}"), (true, false))));
+    }
     let dev = fs::metadata(home)?.dev();
-    for rel in rels {
-        if let Some(why) = push::never(&rel, &mine) {
+    for (rel, (chat, stays)) in rels {
+        if let Some(why) = worth::never(&rel, &mine) {
             g.refused.insert(rel, why);
-        } else if let Some(s) = source(home, dev, &rel) {
+        } else if let Some(mut s) = source(home, dev, &rel) {
+            (s.chat, s.stays) = (chat, stays);
+            // the deepest repository it is inside
+            s.repo = partial.iter().filter(|r| !chat && rel.strip_prefix(**r).is_some_and(|x| x.starts_with('/'))).max_by_key(|r| r.len()).map(|r| r.to_string());
             g.sources.push(s);
         }
     }
-    // names are written down too
-    g.again.retain(|p, how| push::never(p, &mine).is_none() && secrets::scan(how.as_bytes()).is_empty());
-    g.histories.sort();
+    g.repos.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(g)
 }
 
@@ -294,7 +302,8 @@ struct Look {
     hashes: Vec<[u8; 32]>,
     /// the first chunk: the whole of a small file
     head: Vec<u8>,
-    refused: Option<&'static str>,
+    /// the scanner found a secret in it (only small files are scanned: the others are only ever sent encrypted)
+    secret: bool,
 }
 
 impl Look {
@@ -302,18 +311,26 @@ impl Look {
     fn text(&self, size: u64) -> bool {
         size <= TEXT_MAX && !self.head.contains(&0) && std::str::from_utf8(&self.head).is_ok()
     }
+
+    /// May this small text file lie readable in the repository?
+    fn may_be_plain(&self, s: &Source, chat: bool) -> bool {
+        self.text(s.size) && !chat && !self.secret && !worth::private_looking(&s.rel) && !worth::says_password(&s.rel, &self.head)
+    }
 }
 
 fn look(home: &Path, s: &Source) -> Result<Look> {
     let file = fs::File::open(home.join(&s.rel)).context("it could not be read")?;
     let mut c = Chunks { file: file.take(s.size), buf: vec![], at: 0, hashes: vec![], total: Sha256::new(), len: 0, head: vec![] };
-    let secret = !secrets::scan_reader_named(&s.rel, BufReader::new(&mut c)).context("it could not be read")?.is_empty();
+    let secret = if s.size <= TEXT_MAX {
+        !secrets::scan_reader_named(&s.rel, BufReader::new(&mut c)).context("it could not be read")?.is_empty()
+    } else {
+        std::io::copy(&mut c, &mut std::io::sink()).context("it could not be read")?;
+        false
+    };
     if c.len != s.size {
         bail!("it changed while it was being read");
     }
-    let chat = push::transcript_content(s.rel.to_lowercase().ends_with(".jsonl"), &c.head);
-    let refused = if secret { Some(push::SECRET) } else { chat.then_some(push::TRANSCRIPT) };
-    Ok(Look { sha: hex(&c.total.finalize()), hashes: c.hashes, head: c.head, refused })
+    Ok(Look { sha: hex(&c.total.finalize()), hashes: c.hashes, head: c.head, secret })
 }
 
 fn unchanged(old: &FileEntry, s: &Source) -> bool {
@@ -345,33 +362,57 @@ fn say_refused(out: &mut dyn Write, refused: &BTreeMap<String, &'static str>) {
     }));
 }
 
-/// What `--yes` would do. Reads only: nothing is created, here or on GitHub.
+fn readable_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
+        b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        b if b >= 1_000 => format!("{} KB", b / 1_000),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// What is left out because it can be got again, biggest first.
+fn biggest_first(again: &BTreeMap<String, Left>) -> Vec<(&String, &Left)> {
+    let mut all: Vec<_> = again.iter().collect();
+    all.sort_by(|a, b| b.1.bytes.cmp(&a.1.bytes).then(a.0.cmp(b.0)));
+    all
+}
+
+/// What `--yes` would do. No network, and nothing is created, here or on GitHub.
 pub fn dry_run(out: &mut dyn Write, home: &Path, me: Option<&str>) -> Result<()> {
     let home = fs::canonicalize(home).context("cannot find the home folder")?;
-    let g = gather(&home, me)?;
-    let repo = files::home_repo(&home);
-    let mut kept = if repo.join(".git").exists() { Repo(repo.clone()).indexes()? } else { BTreeMap::new() };
-    let index = kept.remove(&machine_name()).unwrap_or_default();
-    let mut left = room(&home, &repo);
+    let scratch = std::env::temp_dir().join(format!("hestia-look-{}", vault::random_name()?));
+    fs::DirBuilder::new().mode(0o700).create(&scratch)?;
+    let g = gather(&home, me, &scratch.join("repo"));
+    let _ = fs::remove_dir_all(&scratch);
+    let g = g?;
+    let dir = files::home_repo(&home);
+    let repo = Repo(dir.clone());
+    let there = dir.join(".git").exists();
+    let set_up = there && repo.committed(PUBLIC_FILE)?.is_some();
+    let mut saved = if there { repo.indexes()? } else { BTreeMap::new() };
+    let index = saved.remove(&machine_name()).unwrap_or_default();
+    let mut left = room(&home, &dir);
     // by top folder: (plain files, their bytes, encrypted files, their bytes)
     let mut tops: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
-    let (mut same, mut refused) = (0, g.refused.clone());
+    let (mut same, mut chats, mut chat_bytes) = (0, 0u64, 0u64);
     for s in &g.sources {
         if index.files.get(&s.rel).is_some_and(|old| unchanged(old, s)) {
             same += 1;
             continue;
         }
         // small files are looked at; large ones only when they are sent
-        let mut plain = false;
+        let (mut plain, mut chat) = (false, s.chat || (!s.stays && worth::is_chat(&s.rel, b"")));
         if s.size <= TEXT_MAX {
-            match look(&home, s) {
-                Ok(l) if l.refused.is_some() => {
-                    refused.extend(l.refused.map(|w| (s.rel.clone(), w)));
-                    continue;
-                }
-                Ok(l) => plain = l.text(s.size) && s.size <= left,
-                Err(_) => {}
+            if let Ok(l) = look(&home, s) {
+                chat |= !s.stays && worth::is_chat(&s.rel, &l.head);
+                plain = l.may_be_plain(s, chat) && s.size <= left;
             }
+        }
+        if chat {
+            chats += 1;
+            chat_bytes += s.size;
+            continue;
         }
         let t = tops.entry(s.rel.split('/').next().unwrap_or(&s.rel)).or_default();
         let at = if plain { 0 } else { 2 };
@@ -387,14 +428,29 @@ pub fn dry_run(out: &mut dyn Write, home: &Path, me: Option<&str>) -> Result<()>
         emit(out, json!({"event": "would_save", "path": push::shown(top), "repository": t[0], "repository_bytes": t[1], "encrypted": t[2], "encrypted_bytes": t[3],
             "message": format!("{}: {} files as they are into the home repository, {} encrypted.", push::shown(top), t[0], t[2])}));
     }
-    for h in &g.histories {
-        emit(out, json!({"event": "would_save_history", "path": push::shown(h), "message": format!("The history of {} would be saved, encrypted.", push::shown(h))}));
+    if chats > 0 {
+        emit(out, json!({"event": "would_save_chats", "files": chats, "bytes": chat_bytes, "message": format!("AI chats: {chats} files ({}), encrypted.", readable_size(chat_bytes))}));
     }
-    report(out, "again", g.again.iter().map(|(p, how)| json!({"event": "again", "path": p, "how": how, "message": format!("{p} is not saved: {how}.")})));
-    say_refused(out, &refused);
+    for (path, u) in &g.repos {
+        let p = push::shown(path);
+        let message = match &u.url {
+            None => format!("{p} has no remote, so it is saved whole, its history encrypted."),
+            Some(url) => format!("{p}: only what its remote lacks ({} changed or new files, {} deleted, {} branches, tags or stashes); the rest comes from {url}.",
+                u.files.len(), u.deleted.len(), u.refs.branches.len() + u.refs.tags.len() + u.refs.stashes.len()),
+        };
+        emit(out, json!({"event": "would_save_history", "path": p, "clone": u.url, "changed": u.files.len(), "deleted": u.deleted.len(), "message": message}));
+    }
+    let bytes: u64 = g.again.values().map(|l| l.bytes).sum();
+    report(out, "again", biggest_first(&g.again).into_iter().map(|(p, l)| {
+        json!({"event": "again", "path": p, "bytes": l.bytes, "how": l.how, "message": format!("{p} ({}) is not saved: {}.", readable_size(l.bytes), l.how)})
+    }));
+    say_refused(out, &g.refused);
     say_unread(out, &g.unread);
-    emit(out, json!({"event": "summary", "dry_run": true, "repository": sum[0], "repository_bytes": sum[1], "encrypted": sum[2], "encrypted_bytes": sum[3], "unchanged": same, "histories": g.histories.len(), "refused": refused.len(), "unreadable_names": g.unreadable_names,
-        "message": "Nothing was sent; run again with --yes to save."}));
+    let next = if set_up { "Run again with --yes to save." } else { "Run `lifestream files setup` once, then `lifestream files save --yes`." };
+    let keep = format!("To save something listed as not saved, add to {}:\n[[rule]]\nkeep = true\npath = \"the/path\"", dir.join("manifest/rules.toml").display());
+    emit(out, json!({"event": "summary", "dry_run": true, "repository": sum[0], "repository_bytes": sum[1], "encrypted": sum[2], "encrypted_bytes": sum[3], "chats": chats, "unchanged": same,
+        "histories": g.repos.len(), "left_out": g.again.len(), "left_out_bytes": bytes, "refused": g.refused.len(), "unreadable_names": g.unreadable_names, "set_up": set_up,
+        "message": format!("Nothing was sent. {next} {keep}")}));
     Ok(())
 }
 
@@ -449,6 +505,8 @@ struct Session<'a> {
     /// entries waiting for the piece that holds their last bytes
     pending: Vec<FileEntry>,
     pending_history: Vec<HistoryEntry>,
+    /// what was not saved, biggest first, as it is written into the repository
+    again_list: String,
     /// changes to the home repository not committed yet: path to (mode, object), or None to take it out
     staged: Vec<(String, Option<(&'static str, String)>)>,
     uploaded: u64,
@@ -599,10 +657,9 @@ impl Session<'_> {
     /// Commit the list of what is saved with whatever copies are staged, and send it.
     fn record(&mut self, message: &str) -> Result<()> {
         let _lock = self.locked()?;
-        let again: String = self.index.again.iter().map(|(p, how)| format!("- `{}`: {}\n", p.replace('`', "'"), how.replace(['\n', '\r'], " "))).collect();
-        let readme = "# Your files\n\nWritten by `lifestream files save`. `<computer>.jsonl` lists what is saved and where; `<computer>-again.md` what was not saved because it can be got again.\n\nText files are in `files/`. Everything else is in this repository's releases, encrypted: only your recovery key opens it. `lifestream files restore` brings it all back.\n";
+        let readme = "# Your files\n\nWritten by `lifestream files save`. `<computer>.jsonl` lists what is saved and where; `<computer>-again.md` what was not saved because it can be got again.\n\nText files are in `files/`. Everything else is in this repository's releases, encrypted: only the recovery key opens it. The recovery key is `recovery-key.age`, locked with your passphrase. Without the passphrase nobody can open the encrypted files. `lifestream files restore` brings it all back.\n";
         let index = self.index.render();
-        let again = format!("# What can be got again\n\nNot saved: here is how to get each back.\n\n{again}");
+        let again = format!("# What can be got again\n\nNot saved, biggest first: here is how to get each back.\n\n{}", self.again_list);
         let machine = self.c.machine;
         self.write_own(&format!("{INDEX_DIR}/README.md"), readme.as_bytes())?;
         self.write_own(&format!("{INDEX_DIR}/{machine}.jsonl"), index.as_bytes())?;
@@ -752,9 +809,11 @@ impl Session<'_> {
         self.record("files: encrypted files saved")
     }
 
-    /// Send a file's bytes, checking each chunk is the one that was looked at. None: it changed, so it waits for next time.
-    fn seal_file(&mut self, path: &Path, hashes: &[[u8; 32]], out: &mut dyn Write) -> Result<Option<Vec<Part>>> {
-        let Ok(mut file) = fs::File::open(path) else { return Ok(None) };
+    /// Send the `size` bytes that were looked at, checking each chunk is the same (a chat being written grows meanwhile).
+    /// None: it changed, so it waits for next time.
+    fn seal_file(&mut self, path: &Path, size: u64, hashes: &[[u8; 32]], out: &mut dyn Write) -> Result<Option<Vec<Part>>> {
+        let Ok(file) = fs::File::open(path) else { return Ok(None) };
+        let mut file = file.take(size);
         let (mut parts, mut buf) = (Vec::new(), Vec::new());
         for hash in hashes {
             if fill(&mut file, &mut buf, CHUNK).is_err() || <[u8; 32]>::from(Sha256::digest(&buf)) != *hash {
@@ -765,51 +824,44 @@ impl Session<'_> {
         Ok(Some(parts))
     }
 
-    /// The history of one repository GitHub lacks, as an encrypted bundle. `Ok(false)`: nothing new.
-    fn history(&mut self, home: &Path, mine: &[String], rel: &str, out: &mut dyn Write) -> Result<std::result::Result<bool, String>> {
+    /// What one repository has that its remote lacks: an encrypted bundle, and what is needed to rebuild the folder.
+    /// `Ok(false)`: nothing new to send.
+    fn history(&mut self, home: &Path, mine: &[String], rel: &str, u: &Unsaved, out: &mut dyn Write) -> Result<std::result::Result<bool, String>> {
         let dir = home.join(rel);
         let scratch = self.work.join("repo");
         // what goes wrong here is this repository's own; the rest goes on
         let prepared = (|| -> Result<_> {
             let w = Work::new(&scratch, &dir, rel, mine, true, false)?;
-            let h = push::history(&w)?;
-            let found = w.scan(&h.tips())?;
-            let whole = !h.shallow && found.clean();
-            let mut refs = push::history_refs(&w, &h, &found, whole)?;
-            if let Some(head) = h.head.as_ref().filter(|head| whole && !refs.iter().any(|(_, s)| s == *head)) {
-                refs.push((format!("refs/heads/hestia-saved/head-{}", &head[..12]), head.clone()));
-            }
-            let tips: Vec<String> = refs.iter().map(|(_, s)| s.clone()).collect();
-            if !w.scan(&tips)?.clean() {
-                bail!("something that must never be sent was still in its history");
-            }
-            for (name, sha) in &refs {
-                let mut c = w.ours();
-                c.args(["update-ref", name, sha]);
-                vault::run(c, b"")?;
-            }
-            refs.sort();
-            let listed: String = refs.iter().map(|(n, s)| format!("{s} {n}\n")).collect();
-            let mut c = push::theirs(&dir);
-            c.args(["symbolic-ref", "--short", "-q", "HEAD"]);
-            let head = vault::run(c, b"").ok().map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|b| whole && refs.iter().any(|(n, _)| *n == format!("refs/heads/{b}")));
-            let mut bundle = w.ours();
-            bundle.args(["bundle", "create", "--quiet", "-", "--all"]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
-            Ok((refs.is_empty(), sha256(listed.as_bytes()), head, whole, bundle))
+            unsent::borrow(&scratch, &dir)?;
+            unsent::pack(&w, u)
         })();
-        let (empty, key, head, whole, mut bundle) = match prepared {
+        let packed = match prepared {
             Ok(p) => p,
             Err(e) => return Ok(Err(format!("{e:#}"))),
         };
-        if empty {
-            self.index.history.remove(rel);
+        let entry = HistoryEntry {
+            path: rel.to_string(), key: String::new(), size: 0, sha256: sha256(b""), parts: vec![], whole: true, gone: None,
+            head: u.branch.clone(), origin: u.url.clone().or_else(|| files::origin(&dir).filter(|u| secrets::scan(u.as_bytes()).is_empty())),
+            clone: u.url.clone(), commit: u.commit.clone(), deleted: u.deleted.clone(),
+        };
+        let Some(mut packed) = packed else {
+            // nothing to bundle: a folder that is cloned again still needs its changes put back
+            match entry.clone {
+                Some(_) => {
+                    self.index.history.insert(rel.to_string(), entry);
+                }
+                None => {
+                    self.index.history.remove(rel);
+                }
+            }
             return Ok(Ok(false));
-        }
-        let origin = files::origin(&dir).filter(|u| secrets::scan(u.as_bytes()).is_empty());
-        let same = self.index.history.values().chain(&self.pending_history).find(|h| h.key == key).cloned();
+        };
+        let still_there = |h: &&HistoryEntry| h.key == packed.key && !h.parts.is_empty() && h.parts.iter().all(|p| self.index.pieces.contains_key(&p.piece));
+        // (a bundle still waiting for its last piece is not listed there yet)
+        let same = self.index.history.values().find(still_there).or_else(|| self.pending_history.iter().find(|h| h.key == packed.key && !h.parts.is_empty())).cloned();
         if let Some(old) = same {
             let changed = old.path != rel;
-            let entry = HistoryEntry { path: rel.to_string(), head, origin, gone: None, ..old };
+            let entry = HistoryEntry { key: old.key, size: old.size, sha256: old.sha256, parts: old.parts, whole: old.whole, ..entry };
             if changed {
                 self.pending_history.push(entry);
             } else {
@@ -817,7 +869,7 @@ impl Session<'_> {
             }
             return Ok(Ok(changed));
         }
-        let mut child = bundle.spawn().context("git is not installed")?;
+        let mut child = packed.command.spawn().context("git is not installed")?;
         let mut from = child.stdout.take().context("no output from git")?;
         let (mut parts, mut buf, mut hash, mut size) = (Vec::new(), Vec::new(), Sha256::new(), 0u64);
         loop {
@@ -832,53 +884,57 @@ impl Session<'_> {
         if !child.wait()?.success() {
             return Ok(Err("git could not pack its history".into()));
         }
-        self.pending_history.push(HistoryEntry { path: rel.to_string(), key, size, sha256: hex(&hash.finalize()), parts, head, origin, whole, gone: None });
+        self.pending_history.push(HistoryEntry { key: packed.key, size, sha256: hex(&hash.finalize()), parts, whole: packed.whole, ..entry });
         Ok(Ok(true))
     }
 }
 
-/// The recovery key this run may lock files with. None: the person has to save it first, and was told.
-fn recovery_key(out: &mut dyn Write, c: &Ctx, recorded: &BTreeSet<String>, saved_flag: bool) -> Result<Option<String>> {
-    let key = match c.key.get().map_err(keyring_said)? {
-        Some(s) => Key::parse(&s)?,
-        None if !recorded.is_empty() => bail!("this home repository already has files locked with a recovery key; enter it with `lifestream files key use`"),
-        None => {
-            let key = Key::generate();
-            c.key.set(&key.secret()).map_err(keyring_said)?;
-            if c.key.get().map_err(keyring_said)?.as_deref() != Some(key.secret().as_str()) {
-                bail!("the keyring did not keep the recovery key");
-            }
-            emit(out, json!({"event": "key_made", "message": "A recovery key was made and put in your keyring. Show it with `lifestream files key show`, keep a copy somewhere other than this computer, then run `lifestream files save --yes --key-saved`. Without it the encrypted files cannot be opened by anyone. Nothing has been sent."}));
-            return Ok(None);
+// ---- the recovery key --------------------------------------------------------------------------------------------
+
+/// The public half of the recovery key in the repository, or None when `setup` has not been run. Refused when it is not
+/// the one the saved files are locked to, or not the one this computer used before.
+fn recipient(c: &Ctx, repo: &Repo, recorded: &BTreeSet<String>) -> Result<Option<String>> {
+    let (public, locked) = (repo.committed(PUBLIC_FILE)?, repo.committed(KEY_FILE)?);
+    let (Some(public), Some(_)) = (public, locked) else {
+        if !recorded.is_empty() {
+            bail!("the home repository has saved files but its recovery key is missing; restore {KEY_FILE} from its history");
         }
-    };
-    let recipient = key.recipient();
-    if !recorded.is_empty() && !recorded.contains(&recipient) {
-        bail!("the recovery key in the keyring is not the one these files are locked with");
-    }
-    let marker = c.data.join("files-key-confirmed");
-    let confirmed = recorded.contains(&recipient) || fs::read_to_string(&marker).is_ok_and(|m| m == recipient);
-    if !confirmed && !saved_flag {
-        emit(out, json!({"event": "key_unconfirmed", "message": "Save a copy of your recovery key first (`lifestream files key show`), then run `lifestream files save --yes --key-saved`. Without it the encrypted files cannot be opened by anyone. Nothing has been sent."}));
         return Ok(None);
+    };
+    let public = String::from_utf8_lossy(&public).trim().to_string();
+    if public.parse::<age::pq::Recipient>().is_err() {
+        bail!("{PUBLIC_FILE} in the home repository is damaged");
     }
-    fs::write(&marker, &recipient)?;
-    Ok(Some(recipient))
+    if !recorded.is_empty() && recorded.iter().any(|r| *r != public) {
+        bail!("the recovery key in the home repository is not the one these files are locked with, so nothing was sent");
+    }
+    let pin = c.data.join("files-key-recipient");
+    if fs::read_to_string(&pin).is_ok_and(|p| p != public) {
+        bail!("the recovery key in the home repository is not the one this computer has been using, so nothing was sent. If you changed it yourself, delete {}", pin.display());
+    }
+    fs::write(&pin, &public)?;
+    Ok(Some(public))
 }
 
-/// Save everything. True when all that should be saved was.
-pub fn save(out: &mut dyn Write, c: &Ctx, home: &Path, key_saved: bool) -> bool {
-    match save_all(out, c, home, key_saved) {
-        Ok(ok) => ok,
-        Err(e) => {
-            let e = format!("{e:#}").replace(c.token, "***");
-            emit(out, json!({"event": "failed", "message": format!("The save stopped: {e}. What was already sent is kept.")}));
-            false
+/// A new passphrase, typed twice.
+fn choose_passphrase(out: &mut dyn Write, ask: &dyn Ask) -> Result<age::secrecy::SecretString> {
+    for _ in 0..3 {
+        let first = ask.ask("Choose a passphrase (12 characters or more; four unrelated words work well): ")?;
+        if let Some(why) = passphrase::weak(first.expose_secret()) {
+            emit(out, json!({"event": "weak", "message": format!("That passphrase is too easy to guess: {why}. Choose another.")}));
+            continue;
         }
+        if !passphrase::same(&first, &ask.ask("Type it again: ")?) {
+            emit(out, json!({"event": "mismatch", "message": "The two did not match. Try again."}));
+            continue;
+        }
+        return Ok(first);
     }
+    bail!("no passphrase was set")
 }
 
-fn save_all(out: &mut dyn Write, c: &Ctx, home: &Path, key_saved: bool) -> Result<bool> {
+/// Sign-in confirmed, the home repository found, one run at a time, and a scratch folder that is emptied afterwards.
+fn session(c: &Ctx, home: &Path, then: impl FnOnce(&mut Session, &Path) -> Result<bool>) -> Result<bool> {
     let user = whoami(c.ep, c.token).map_err(http)?.ok_or_else(|| anyhow!("you are not signed in to GitHub"))?;
     let home = fs::canonicalize(home).context("cannot find the home folder")?;
     let t = target(c, &home)?;
@@ -891,26 +947,79 @@ fn save_all(out: &mut dyn Write, c: &Ctx, home: &Path, key_saved: bool) -> Resul
     let work = c.data.join("files-save-work");
     let _ = fs::remove_dir_all(&work); // ours alone: what an interrupted run left
     fs::DirBuilder::new().mode(0o700).create(&work)?;
-    let done = in_work(out, c, &home, t, &user, &work, key_saved);
+    let hub = Hub { token: c.token, ep: c.ep, full: t.full, user };
+    let mut s = Session { c, hub, repo: t.repo, branch: t.branch, work: work.clone(), index: Index::default(), others: vec![], piece: None, pending: vec![], pending_history: vec![], again_list: String::new(), staged: vec![], uploaded: 0 };
+    let done = then(&mut s, &home);
     let _ = fs::remove_dir_all(&work);
     done
 }
 
-fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, work: &Path, key_saved: bool) -> Result<bool> {
-    let hub = Hub { token: c.token, ep: c.ep, full: t.full, user: user.to_string() };
-    let mut s = Session { c, hub, repo: t.repo, branch: t.branch, work: work.to_path_buf(), index: Index::default(), others: vec![], piece: None, pending: vec![], pending_history: vec![], staged: vec![], uploaded: 0 };
+fn said(out: &mut dyn Write, c: &Ctx, what: &str, done: Result<bool>) -> bool {
+    done.unwrap_or_else(|e| {
+        let e = format!("{e:#}").replace(c.token, "***");
+        emit(out, json!({"event": "failed", "message": format!("{what}: {e}.")}));
+        false
+    })
+}
+
+/// One command, run once: choose the passphrase, make the recovery key, and put it, locked, in the home repository.
+pub fn setup(out: &mut dyn Write, c: &Ctx, home: &Path) -> bool {
+    let done = session(c, home, |s, _| set_up(out, s));
+    said(out, c, "The set-up stopped", done)
+}
+
+fn set_up(out: &mut dyn Write, s: &mut Session) -> Result<bool> {
+    s.pull()?;
+    let recorded: BTreeSet<String> = s.repo.indexes()?.into_values().map(|i| i.recipient).filter(|r| !r.is_empty()).collect();
+    if recipient(s.c, &s.repo, &recorded)?.is_some() {
+        // a set-up that could not be sent last time goes now
+        let _lock = s.locked()?;
+        s.push()?;
+        emit(out, json!({"event": "already", "message": "This home repository already has a recovery key, locked with the passphrase chosen then. Nothing was changed. Run `lifestream files save` to see what would be saved."}));
+        return Ok(true);
+    }
+    s.c.ask.there()?;
+    emit(out, json!({"event": "choose", "message": "Choose the passphrase that protects your saved files. Without it the encrypted files cannot be opened, by anyone: there is no reset. Keep it in a password manager."}));
+    let chosen = choose_passphrase(out, s.c.ask)?;
+    let key = Key::generate();
+    let secret = key.secret();
+    let locked = passphrase::lock(secret.expose_secret(), &chosen, s.c.work_factor)?;
+    // what is stored must open again with what was typed
+    if !passphrase::unlock(&locked, &chosen)?.is_some_and(|k| passphrase::same(&k, &secret)) {
+        bail!("the locked recovery key did not open again, so nothing was saved");
+    }
+    let _lock = s.locked()?;
+    s.write_own(KEY_FILE, &locked)?;
+    s.write_own(PUBLIC_FILE, format!("{}\n", key.recipient()).as_bytes())?;
+    s.commit("files: the recovery key, locked with a passphrase")?;
+    s.push()?;
+    fs::write(s.c.data.join("files-key-recipient"), key.recipient())?;
+    emit(out, json!({"event": "set_up", "message": "Done. The recovery key is in your home repository, locked with your passphrase. Saving does not ask for it; restoring on a new computer does. Without the passphrase your encrypted files cannot be opened. Next: `lifestream files save` shows what would be saved, and `lifestream files save --yes` saves it."}));
+    Ok(true)
+}
+
+/// Save everything. True when all that should be saved was.
+pub fn save(out: &mut dyn Write, c: &Ctx, home: &Path) -> bool {
+    let done = session(c, home, |s, home| save_in(out, s, home));
+    said(out, c, "The save stopped (what was already sent is kept)", done)
+}
+
+fn save_in(out: &mut dyn Write, s: &mut Session, home: &Path) -> Result<bool> {
     s.pull()?;
     let mut indexes = s.repo.indexes()?;
     let recorded: BTreeSet<String> = indexes.values().map(|i| i.recipient.clone()).filter(|r| !r.is_empty()).collect();
-    let Some(recipient) = recovery_key(out, c, &recorded, key_saved)? else { return Ok(false) };
-    s.index = indexes.remove(c.machine).unwrap_or_default();
+    let Some(recipient) = recipient(s.c, &s.repo, &recorded)? else {
+        emit(out, json!({"event": "not_set_up", "message": SET_UP_FIRST}));
+        return Ok(false);
+    };
+    s.index = indexes.remove(s.c.machine).unwrap_or_default();
     s.index.recipient = recipient;
     s.others = indexes.into_values().collect();
     s.drop_lost_pieces(out)?;
 
     let mine = files::own_rules(home)?;
-    let g = gather(home, Some(user))?;
-    let mut refused = g.refused.clone();
+    let user = s.hub.user.clone();
+    let g = gather(home, Some(&user), &s.work.join("repo"))?;
     let mut failed: Vec<(String, String)> = Vec::new();
 
     // what is listed and no longer among the files: deleted ones are kept, the rest is no longer sent
@@ -919,9 +1028,12 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
     let deleted = |rel: &str| matches!(fs::symlink_metadata(home.join(rel)), Err(e) if e.kind() == ErrorKind::NotFound);
     let readable = |rel: &str| home.join(rel).parent().is_some_and(|p| fs::read_dir(p).is_ok());
     let kept_as_is = |rel: &str| g.unread.iter().any(|u| coverage::covered_by(std::slice::from_ref(u), rel));
-    let missing: Vec<String> = s.index.files.keys().filter(|k| !present.contains(k.as_str()) && !kept_as_is(k)).cloned().collect();
-    for rel in missing {
-        if deleted(&rel) {
+    let missing: Vec<(String, Option<String>)> = s.index.files.iter().filter(|(k, _)| !present.contains(k.as_str()) && !kept_as_is(k)).map(|(k, f)| (k.clone(), f.repo.clone())).collect();
+    for (rel, repo) in missing {
+        // a change in a repository that is still here is git's business: it is committed, pushed, or listed as deleted
+        if repo.is_some_and(|r| !deleted(&r)) {
+            s.forget(&rel)?;
+        } else if deleted(&rel) {
             if let Some(e) = s.index.files.get_mut(&rel) {
                 e.gone.get_or_insert(now);
             }
@@ -929,7 +1041,8 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
             s.forget(&rel)?;
         }
     }
-    let histories: Vec<String> = s.index.history.keys().filter(|k| !g.histories.contains(k) && !kept_as_is(k)).cloned().collect();
+    let saved_repos: HashSet<&str> = g.repos.iter().map(|(p, _)| p.as_str()).collect();
+    let histories: Vec<String> = s.index.history.keys().filter(|k| !saved_repos.contains(k.as_str()) && !kept_as_is(k)).cloned().collect();
     for rel in histories {
         if deleted(&rel) {
             if let Some(e) = s.index.history.get_mut(&rel) {
@@ -939,14 +1052,16 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
             s.index.history.remove(&rel);
         }
     }
-    s.index.again = g.again.clone();
+    s.index.again = g.again.iter().map(|(p, l)| (p.clone(), l.how.clone())).collect();
+    s.again_list = biggest_first(&g.again).iter().map(|(p, l)| format!("- `{}` ({}): {}\n", p.replace('`', "'").replace(['\n', '\r'], " "), readable_size(l.bytes), l.how.replace(['\n', '\r'], " "))).collect();
 
     // text first, in batches; the rest is remembered for the encrypted pieces
     let mut left = room(home, &s.repo.0);
     let (mut plain, mut same, mut batch) = (0u64, 0u64, 0usize);
-    let mut sealed: Vec<(&Source, String, Vec<[u8; 32]>)> = Vec::new();
+    let mut sealed: Vec<(FileEntry, Vec<[u8; 32]>)> = Vec::new();
     for f in &g.sources {
-        if s.index.files.get(&f.rel).is_some_and(|old| unchanged(old, f)) {
+        if let Some(old) = s.index.files.get_mut(&f.rel).filter(|old| unchanged(old, f)) {
+            old.repo = f.repo.clone();
             same += 1;
             continue;
         }
@@ -957,13 +1072,9 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
                 continue;
             }
         };
-        if let Some(why) = l.refused {
-            s.forget(&f.rel)?;
-            refused.insert(f.rel.clone(), why);
-            continue;
-        }
-        let entry = FileEntry { path: f.rel.clone(), size: f.size, sha256: l.sha.clone(), mtime: f.mtime, exec: f.exec, git: None, parts: vec![], gone: None };
-        if l.text(f.size) && f.size <= left {
+        let a_chat = f.chat || worth::is_chat(&f.rel, &l.head);
+        let entry = FileEntry { path: f.rel.clone(), size: f.size, sha256: l.sha.clone(), mtime: f.mtime, exec: f.exec, git: None, parts: vec![], gone: None, chat: f.chat || (!f.stays && a_chat), repo: f.repo.clone() };
+        if l.may_be_plain(f, a_chat) && f.size <= left {
             if let Some(sha) = s.put_copy(&f.rel, &l.head, f.exec)? {
                 left -= f.size;
                 s.index.files.insert(f.rel.clone(), FileEntry { git: Some(sha), ..entry });
@@ -983,32 +1094,39 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
                 s.index.files.insert(f.rel.clone(), FileEntry { parts, ..entry });
                 same += 1;
             }
-            None => sealed.push((f, l.sha, l.hashes)),
+            None => {
+                // a plain copy of what may no longer lie readable goes now, not after the upload
+                if !l.may_be_plain(f, a_chat) && s.index.files.get(&f.rel).is_some_and(|o| o.git.is_some()) {
+                    s.forget(&f.rel)?;
+                }
+                sealed.push((entry, l.hashes));
+            }
         }
     }
     s.record("files: text files and the list of saved files")?;
 
     let mut encrypted = 0u64;
     let mut sent: HashMap<String, Vec<Part>> = HashMap::new();
-    for (f, sha, hashes) in sealed {
-        let parts = match sent.get(&sha) {
+    for (entry, hashes) in sealed {
+        let parts = match sent.get(&entry.sha256) {
             Some(p) => Some(p.clone()),
-            None => s.seal_file(&home.join(&f.rel), &hashes, out)?,
+            None => s.seal_file(&home.join(&entry.path), entry.size, &hashes, out)?,
         };
         let Some(parts) = parts else {
-            failed.push((f.rel.clone(), "it changed while it was being sent".into()));
+            failed.push((entry.path.clone(), "it changed while it was being sent".into()));
             continue;
         };
-        sent.insert(sha.clone(), parts.clone());
-        if s.index.files.get(&f.rel).is_some_and(|o| o.git.is_some()) {
-            s.drop_copy(&f.rel)?;
+        sent.insert(entry.sha256.clone(), parts.clone());
+        // a plain copy of an older version goes once the new one is up
+        if s.index.files.get(&entry.path).is_some_and(|o| o.git.is_some()) {
+            s.drop_copy(&entry.path)?;
         }
-        s.pending.push(FileEntry { path: f.rel.clone(), size: f.size, sha256: sha, mtime: f.mtime, exec: f.exec, git: None, parts, gone: None });
+        s.pending.push(FileEntry { parts, ..entry });
         encrypted += 1;
     }
     let mut histories = 0u64;
-    for rel in &g.histories {
-        match s.history(home, &mine, rel, out)? {
+    for (rel, u) in &g.repos {
+        match s.history(home, &mine, rel, u, out)? {
             Ok(new) => histories += u64::from(new),
             Err(e) => failed.push((rel.clone(), format!("its history was not saved: {e}"))),
         }
@@ -1016,7 +1134,7 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
     s.flush(out)?;
     s.record("files: the list of saved files")?;
 
-    say_refused(out, &refused);
+    say_refused(out, &g.refused);
     say_unread(out, &g.unread);
     report(out, "failed", failed.iter().map(|(p, why)| {
         let p = push::shown(p);
@@ -1024,10 +1142,10 @@ fn in_work(out: &mut dyn Write, c: &Ctx, home: &Path, t: Target, user: &str, wor
     }));
     let not_saved = failed.len() + g.unread.len();
     let message = match not_saved {
-        0 => "Your files are saved in your home repository. Not among them: private places, chats, secrets, ignored files and hidden app data. Keep your recovery key safe.".to_string(),
+        0 => "Your files are saved in your home repository. Not among them: what can be downloaded again, sign-in stores and keys, what you marked sensitive, ignored files and hidden app data. Without your passphrase the encrypted files cannot be opened.".to_string(),
         n => format!("Saved, except {n} that could not be."),
     };
-    emit(out, json!({"event": "summary", "repository": plain, "encrypted": encrypted, "pieces": s.uploaded, "histories": histories, "unchanged": same, "refused": refused.len(), "failed": not_saved, "unreadable_names": g.unreadable_names, "message": message}));
+    emit(out, json!({"event": "summary", "repository": plain, "encrypted": encrypted, "pieces": s.uploaded, "histories": histories, "unchanged": same, "left_out": g.again.len(), "refused": g.refused.len(), "failed": not_saved, "unreadable_names": g.unreadable_names, "message": message}));
     Ok(not_saved == 0)
 }
 

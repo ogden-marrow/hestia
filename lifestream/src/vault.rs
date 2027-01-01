@@ -1,6 +1,9 @@
 //! What `files save`, `restore` and `verify` (#362) share: the recovery key, the index kept in the home repository, the
 //! encrypted pieces, and the release assets of that repository that hold them.
 //!
+//! The recovery key is an `age` identity. It lives in the home repository locked with the person's passphrase
+//! (`passphrase.rs`); its public half lies beside it, which is all saving needs.
+//!
 //! Rules enforced here:
 //!  * Encryption is the `age` crate's post-quantum recipient, so the recovery key also opens a downloaded piece with the
 //!    `age` tool (1.3 or newer).
@@ -8,7 +11,6 @@
 //!  * The sign-in goes to GitHub's own addresses only; the signed link a download answers with is followed without it.
 
 use crate::auth::{agent, classify, Endpoints};
-use age::secrecy::ExposeSecret;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,6 +27,10 @@ use std::time::Duration;
 pub(crate) const INDEX_DIR: &str = "manifest/files";
 /// Where the plain copies are.
 pub(crate) const COPIES: &str = "files";
+/// The recovery key, locked with the passphrase.
+pub(crate) const KEY_FILE: &str = "manifest/files/recovery-key.age";
+/// Its public half: what files are locked to.
+pub(crate) const PUBLIC_FILE: &str = "manifest/files/recovery-key.pub";
 /// Plaintext per piece: a release asset must stay under 2 GB, and this is also the temporary disk a run needs.
 pub const PIECE: u64 = 1024 * 1024 * 1024;
 /// A release takes 1000 assets; a new one is started well before that.
@@ -52,13 +58,12 @@ impl Key {
     pub fn generate() -> Key {
         Key(age::pq::Identity::generate())
     }
-    /// The key as written down; lines that are comments (`age-keygen` writes them) are passed over.
+    /// The key as it is written down (only ever stored locked).
     pub fn parse(text: &str) -> Result<Key> {
-        let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or("");
-        line.parse::<age::pq::Identity>().map(Key).map_err(|_| anyhow!("that is not a recovery key"))
+        text.trim().parse::<age::pq::Identity>().map(Key).map_err(|_| anyhow!("that is not a recovery key"))
     }
-    pub fn secret(&self) -> String {
-        self.0.to_string().expose_secret().to_string()
+    pub fn secret(&self) -> age::secrecy::SecretString {
+        self.0.to_string()
     }
     /// The public half: what files are locked to. Not a secret.
     pub fn recipient(&self) -> String {
@@ -95,6 +100,12 @@ pub(crate) struct FileEntry {
     /// when it was first found deleted (epoch seconds); what was saved is kept
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<i64>,
+    /// an AI chat transcript: restored apart from the folder it was in
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
+    /// a change in a repository that is otherwise cloned again: the repository's folder
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -107,8 +118,8 @@ pub(crate) struct PieceEntry {
     pub sha256: String,
 }
 
-/// The history of a repository GitHub does not have in full, as an encrypted git bundle.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// What a repository has that its remote lacks: an encrypted git bundle, and how to rebuild the folder around it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct HistoryEntry {
     pub path: String,
     /// of the refs in the bundle: the same refs are not sent again
@@ -124,6 +135,15 @@ pub(crate) struct HistoryEntry {
     pub whole: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<i64>,
+    /// only the changes are saved: clone this first. None: the folder is saved whole
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<String>,
+    /// the commit that was checked out (`head` is its branch)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// files deleted and not committed
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -250,6 +270,17 @@ impl Repo {
         run(c, b"")
     }
 
+    /// The file at `path` as last committed, or None when there is none.
+    pub fn committed(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        let at = format!("HEAD:{path}");
+        if self.text(&["rev-parse", "-q", "--verify", &at]).is_err() {
+            return Ok(None);
+        }
+        let mut c = self.git();
+        c.args(["cat-file", "blob", &at]);
+        run(c, b"").map(Some)
+    }
+
     /// Every computer's index as last committed, by computer name.
     pub fn indexes(&self) -> Result<BTreeMap<String, Index>> {
         let mut out = BTreeMap::new();
@@ -322,7 +353,7 @@ impl PieceWriter {
 pub(crate) fn open_piece(path: &Path, key: &Key) -> Result<impl Read> {
     let input = BufReader::new(fs::File::open(path)?);
     let d = age::Decryptor::new_buffered(input).map_err(|_| anyhow!("a piece on GitHub is not an encrypted file"))?;
-    d.decrypt(std::iter::once(&key.0 as &dyn age::Identity)).map_err(|_| anyhow!("this recovery key does not open these files"))
+    d.decrypt(std::iter::once(&key.0 as &dyn age::Identity)).map_err(|_| anyhow!("these files are not locked with your recovery key"))
 }
 
 pub(crate) fn file_sha256(path: &Path) -> Result<String> {

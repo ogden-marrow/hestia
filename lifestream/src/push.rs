@@ -218,8 +218,8 @@ pub(crate) struct Work<'a> {
     rel: &'a str,
     /// the person's own private places, relative to home
     mine: &'a [String],
-    /// files over 95 MB may go (encrypted, never as git files on GitHub): they are read as a stream instead of refused
-    big_ok: bool,
+    /// what is packed is encrypted before it leaves (`files save`): only what is never sent at all is left out
+    sealed: bool,
     no_workflows: bool,
     /// contents already looked at and found fine (object, read as .jsonl): not read a second time
     fine: RefCell<HashSet<(String, bool, bool)>>,
@@ -277,17 +277,12 @@ fn refused_at(full: &str, inner: &str, mine: &[String]) -> Option<&'static str> 
     (!secrets::scan(inner.as_bytes()).is_empty()).then_some(SECRET)
 }
 
-/// The same for a file named from the home folder.
-pub(crate) fn never(rel: &str, mine: &[String]) -> Option<&'static str> {
-    refused_at(rel, rel, mine)
-}
-
 impl<'a> Work<'a> {
     /// A fresh throwaway repository at `repo` for the folder `dir`.
-    pub(crate) fn new(repo: &'a Path, dir: &'a Path, rel: &'a str, mine: &'a [String], big_ok: bool, no_workflows: bool) -> Result<Work<'a>> {
+    pub(crate) fn new(repo: &'a Path, dir: &'a Path, rel: &'a str, mine: &'a [String], sealed: bool, no_workflows: bool) -> Result<Work<'a>> {
         let _ = fs::remove_dir_all(repo);
         fs::DirBuilder::new().recursive(true).mode(0o700).create(repo)?;
-        let w = Work { repo, dir, rel, mine, big_ok, no_workflows, fine: RefCell::default() };
+        let w = Work { repo, dir, rel, mine, sealed, no_workflows, fine: RefCell::default() };
         let mut init = w.ours();
         init.args(["init", "-q", "--bare", "--template="]);
         run(init, b"")?;
@@ -296,7 +291,11 @@ impl<'a> Work<'a> {
 
     /// Why this path (inside the folder) is never sent, judged by its name alone.
     fn refused(&self, inner: &str) -> Option<&'static str> {
-        if let Some(why) = refused_at(&format!("{}/{inner}", self.rel), inner, self.mine) {
+        let full = format!("{}/{inner}", self.rel);
+        if self.sealed {
+            return crate::worth::never(&full, self.mine);
+        }
+        if let Some(why) = refused_at(&full, inner, self.mine) {
             return Some(why);
         }
         (self.no_workflows && inner.starts_with(".github/workflows/")).then_some(WORKFLOW)
@@ -383,6 +382,9 @@ impl<'a> Work<'a> {
             }
             paths.entry(f[3].to_string()).or_default().insert(path);
         }
+        if self.sealed {
+            return Ok(found); // what it holds goes encrypted: the names are all that decides
+        }
         let mut c = self.ours();
         c.args(["rev-list", "--objects", "--stdin"]);
         let objects: Vec<String> = String::from_utf8_lossy(&run(c, input.as_bytes())?).lines().filter_map(|l| l.split(' ').next().map(str::to_string)).collect();
@@ -406,21 +408,8 @@ impl<'a> Work<'a> {
             let size: u64 = size.parse()?;
             let mut data = Vec::new();
             if kind == "blob" && size > MAX_FILE {
-                let mut body = (&mut read).take(size);
-                if self.big_ok {
-                    // the start is looked at for a chat transcript, and all of it for secrets, a piece at a time
-                    (&mut body).take(1 << 20).read_to_end(&mut data)?;
-                    let name = paths.get(sha).and_then(|p| p.iter().next()).map_or("", String::as_str);
-                    if transcript_content(jsonl(sha), &data) {
-                        found.flag(sha, TRANSCRIPT.into(), &paths);
-                    }
-                    if let Some(f) = secrets::scan_reader_named(name, BufReader::new(std::io::Cursor::new(&data).chain(&mut body)))?.first() {
-                        found.flag(sha, format!("{SECRET} ({})", f.rule), &paths);
-                    }
-                } else {
-                    found.flag(sha, BIG.into(), &paths);
-                }
-                std::io::copy(&mut body, &mut std::io::sink())?;
+                found.flag(sha, BIG.into(), &paths);
+                std::io::copy(&mut (&mut read).take(size), &mut std::io::sink())?;
             } else {
                 (&mut read).take(size).read_to_end(&mut data)?;
             }
@@ -472,12 +461,13 @@ impl Scan {
 
 // ---- reading the person's folder ---------------------------------------------------------------------------------
 
+#[derive(Default, Clone)]
 pub(crate) struct History {
     /// (name, commit)
-    branches: Vec<(String, String)>,
+    pub(crate) branches: Vec<(String, String)>,
     /// (name, tag or commit)
-    tags: Vec<(String, String)>,
-    stashes: Vec<String>,
+    pub(crate) tags: Vec<(String, String)>,
+    pub(crate) stashes: Vec<String>,
     pub(crate) head: Option<String>,
     pub(crate) shallow: bool,
 }
@@ -488,14 +478,11 @@ impl History {
     }
 }
 
-/// Refs, stashes and HEAD of their repository, with every object behind them copied into ours.
-pub(crate) fn history(w: &Work) -> Result<History> {
-    let mut h = History { branches: vec![], tags: vec![], stashes: vec![], head: None, shallow: false };
-    if !w.dir.join(".git").exists() {
-        return Ok(h);
-    }
+/// Refs, stashes and HEAD of the repository at `dir`, and whether its history is cut short.
+pub(crate) fn refs_of(dir: &Path) -> Result<History> {
+    let mut h = History::default();
     let ask = |args: &[&str]| {
-        let mut c = theirs(w.dir);
+        let mut c = theirs(dir);
         c.args(args);
         text(c)
     };
@@ -519,10 +506,20 @@ pub(crate) fn history(w: &Work) -> Result<History> {
             h.stashes = vec![ask(&["rev-parse", "refs/stash"])?]; // no reflog: the newest one is still there
         }
     }
-    let shallow = ask(&["rev-parse", "--path-format=absolute", "--git-path", "shallow"])?;
-    if Path::new(&shallow).is_file() {
-        h.shallow = true;
-        fs::copy(&shallow, w.repo.join("shallow"))?;
+    h.shallow = Path::new(&ask(&["rev-parse", "--path-format=absolute", "--git-path", "shallow"])?).is_file();
+    Ok(h)
+}
+
+/// [`refs_of`], with every object behind them copied into ours.
+pub(crate) fn history(w: &Work) -> Result<History> {
+    if !w.dir.join(".git").exists() {
+        return Ok(History::default());
+    }
+    let h = refs_of(w.dir)?;
+    if h.shallow {
+        let mut c = theirs(w.dir);
+        c.args(["rev-parse", "--path-format=absolute", "--git-path", "shallow"]);
+        fs::copy(text(c)?, w.repo.join("shallow"))?;
     }
     let tips = h.tips();
     if !tips.is_empty() {
