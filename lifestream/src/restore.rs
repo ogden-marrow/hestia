@@ -13,7 +13,7 @@ use crate::auth::{emit, whoami};
 use crate::passphrase;
 use crate::save::Ctx;
 use crate::vault::{self, hex, http, sha256, FileEntry, HistoryEntry, Hub, Index, Key, Part, Repo, KEY_FILE};
-use crate::{files, worth};
+use crate::{files, saves, worth};
 use age::secrecy::ExposeSecret;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -99,12 +99,15 @@ fn safe(rel: &str) -> bool {
 
 /// Where a saved file goes, under the destination. None: the list names something it may not.
 fn destination(f: &FileEntry) -> Option<String> {
-    if !f.chat {
-        return safe(&f.path).then(|| f.path.clone());
-    }
-    // a chat keeps the names of its folders, without the dots that would hide them
+    // chats, and the game saves that came out of hidden folders, which are never written into
+    let apart = match (f.chat, f.path.starts_with('.')) {
+        (true, _) => worth::CHATS_DIR,
+        (false, true) => saves::GAMES_DIR,
+        (false, false) => return safe(&f.path).then(|| f.path.clone()),
+    };
+    // folders keep their names, without the dots that would hide them
     let shown: Vec<&str> = f.path.split('/').map(|p| p.trim_start_matches('.')).map(|p| if p.is_empty() { "_" } else { p }).collect();
-    plain_path(&f.path).then(|| format!("{}/{}", worth::CHATS_DIR, shown.join("/")))
+    plain_path(&f.path).then(|| format!("{apart}/{}", shown.join("/")))
 }
 
 fn within(rel: &str, only: &Option<String>) -> bool {

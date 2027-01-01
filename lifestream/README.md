@@ -390,6 +390,7 @@ without history.
 ```
 lifestream files setup                      # once: choose the passphrase that protects your files
 lifestream files save                       # dry run: what would be kept. No network, nothing created.
+lifestream files save --list FILE           # the same, and name every file in FILE (a new file, on this computer only)
 lifestream files save --yes                 # sends; later runs send only what is new or changed. Asks nothing.
 lifestream files verify [--full]            # is it all there? --full downloads and opens every piece
 lifestream files restore [--yes]            # dry run unless --yes; --to DIR, --path FILE_OR_FOLDER, --from COMPUTER,
@@ -401,6 +402,7 @@ Everything goes to the **home repository** (sign in and create it first):
 | What | Where it goes |
 |---|---|
 | text files up to 1 MiB (code, documents) | committed as they are under `files/<path from home>`, so you can browse them on GitHub |
+| saved games and game settings | **only encrypted**; those from hidden folders are restored into `Restored game saves/` |
 | everything else: photos, video, saved games, design files, larger text | encrypted on your computer, attached to releases of the home repository in pieces of 1 GiB |
 | what looks like it holds a secret or something private | **only encrypted**, whatever its size |
 | AI chat transcripts | **only encrypted**, listed apart; restored into `Restored AI chats/` |
@@ -420,12 +422,24 @@ The key is an [age](https://age-encryption.org) post-quantum identity locked wit
 
 **Repositories.** "What the remote lacks" is judged from what was last fetched or pushed (the remote is not contacted).
 A branch whose content is already there (merged, squashed or rebased) does not count, nor do changes of line endings or
-permissions alone, or a tool's scratch files. Restoring clones the repository again from its remote and puts your work
+permissions alone, or a tool's scratch files. Nor does a branch or tag holding only commits someone else made (their tags,
+fetched): "you" are the names and addresses git is set to there, those that moved its branches, and your GitHub name.
+A squash merge is recognised when a commit on the remote leaves the branch's files exactly as the branch does, or makes
+exactly the same change to them; otherwise the branch is kept. Restoring clones the repository again from its remote and puts your work
 back into it; if the folder is already there it is left alone, and what it lacks goes beside it in `<folder>.saved-changes`
 and `<folder>.unsent.bundle`.
 
-**Not saved, only listed.** Installers and disk images; program and game installation folders wherever they are; game mods;
-Windows programs inside Wine or Proton; files a browser says it downloaded (archives, programs, models and the like, never
+**Saved games.** Looked for in hidden folders too: Steam's Proton folders (`compatdata`) and `userdata` in every library
+inside your home folder, other Wine prefixes, and native, Flatpak and snap games under `.local/share`, `.config`,
+`.var/app` and the like. Of a Wine or Proton folder only the users' data, saves and settings are taken, not Windows'
+files, programs, caches, logs or crash dumps. From other hidden folders: save files, folders named for saves, the
+settings beside them, and the known places of common engines and emulators. Launcher and store sign-ins and tokens are
+never taken. A Steam library outside your home folder or on another drive is named in the dry run, not saved. Restoring
+never writes into a hidden folder: copy saves from `Restored game saves/` (the same folders, without the leading dots) to
+where the game wants them.
+
+**Not saved, only listed.** Installers and disk images; program and game installation folders wherever they are; game mods,
+and folders in Downloads that are mostly game data; Windows programs inside Wine or Proton; files a browser says it downloaded (archives, programs, models and the like, never
 pictures, video or documents), and what was unpacked from such an archive. Saved games, screenshots, recordings,
 documents, design files and your own projects are kept even inside such a folder, and so is whatever Hestia is not sure
 of. The dry run lists what is left out, biggest first, with sizes. To keep one anyway, add it to the home repository's
@@ -440,7 +454,7 @@ path = "Games/SomeGame"
 **AI chats** are also taken from the assistants' hidden folders: transcripts and typed history under `~/.claude`,
 `~/.codex` and `~/.gemini`, never their sign-ins or settings.
 
-**What is never sent, encrypted or not:** sign-in stores and keyrings, browser profiles, SSH and GPG private key folders,
+**What is never sent, encrypted or not:** sign-in stores and keyrings, launcher and store sign-ins, browser profiles, SSH and GPG private key folders,
 Hestia's own data, your own `sensitive = true` rules, a file whose name is itself a secret, files git is told to ignore
 (except secrets and chats), and build output. A file that changes while it is being sent waits for the next run.
 
@@ -451,15 +465,15 @@ deleted or changed, except that Hestia replaces its own unedited copies under `f
 of yours and never writes into a hidden folder of the destination. A file you delete stays saved; `restore` brings it back
 unless you pass `--skip-deleted`.
 
-**Output.** One JSON line each, with a plain `message`: `would_save` per top folder, `would_save_chats`,
-`would_save_history` and `again` (dry run); `uploaded`, `refused`, `failed`, `lost`; then `summary`. Exit code 1 when
+**Output.** One JSON line each, with a plain `message`: `would_save` per top folder (with sizes), `would_save_chats`,
+`would_save_history`, `again`, `outside` and `listed` (dry run); `uploaded`, `refused`, `failed`, `lost`; then `summary`. Exit code 1 when
 something that should be saved was not.
 
 **Limits.**
 - Nothing runs this by itself yet: run `files save --yes` to bring the copy up to date.
-- Hidden folders of the home folder (app data and many game saves, including Steam's usual Proton folders), apart from
-  the assistants' chats, hidden folders under `~/snap`, symlinks, empty folders, git submodule contents and file names
-  that are not UTF-8 are **not** saved.
+- Hidden folders of the home folder are only searched for saved games and assistants' chats: other app data and
+  settings in them are **not** saved. Neither are symlinks, empty folders, git submodule contents or file names that are
+  not UTF-8. A game that keeps its progress in a way Hestia does not recognise is missed: check the `--list` file.
 - Telling a program folder or a secret from your own files is a judgement: read the dry run before the first save.
 - Restoring a repository that was saved as changes only needs its remote to still be there and open to you.
 - The names of files, also of the encrypted ones, are listed in `manifest/files/` in your private repository.

@@ -195,6 +195,9 @@ struct Walk<'a> {
     unread: Vec<String>,
     /// names that are not text, so they can be neither shown nor saved
     unreadable_names: u64,
+    /// as in [`Listing`]
+    saves: Vec<String>,
+    rebuilt: Vec<(String, u64)>,
 }
 
 struct Found {
@@ -232,6 +235,19 @@ impl Walk<'_> {
         denied || (self.private)(rel)
     }
 
+    /// A Wine or Proton folder, or Steam's `userdata`: when saving, only saves and settings are taken from it.
+    fn saves_only(&mut self, dir: &Path, rel: &str, depth: usize) {
+        let (found, unread) = crate::saves::under(self.home, rel, &[]);
+        self.unread.extend(unread);
+        let found: Vec<String> = found.into_iter().filter(|f| !self.skip(f)).collect();
+        let taken: u64 = found.iter().filter_map(|f| fs::symlink_metadata(self.home.join(f)).ok()).map(|m| m.len()).sum();
+        let rest = self.size(dir, rel, depth).saturating_sub(taken);
+        self.saves.extend(found);
+        if rest > 0 {
+            self.rebuilt.push((rel.to_string(), rest));
+        }
+    }
+
     fn late(&mut self) -> bool {
         let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         self.partial |= late;
@@ -257,11 +273,16 @@ impl Walk<'_> {
             }
         }
         entries.sort();
+        if self.collect.is_some() && owner.2 != From::Repo && !entries.iter().any(|(n, _)| n == ".git") && crate::saves::prefix_root(&entries) {
+            self.saves_only(dir, rel, depth);
+            return;
+        }
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let (mut owned, mut kind, mut from, mut why) = (owner.0.to_string(), owner.1, owner.2, owner.3.to_string());
         let mut rooted = rooted;
         if entries.iter().any(|(n, _)| n == ".git") {
-            let (k, w) = repository(dir, self.me);
+            // saving asks each repository in detail itself, so it is not asked here as well
+            let (k, w) = if self.collect.is_some() { (Kind::Project, String::new()) } else { repository(dir, self.me) };
             (owned, kind, from, why, rooted) = (rel.to_string(), k, From::Repo, w, true);
             self.add(&owned, kind, from, None, &why);
         } else if !rooted {
@@ -294,7 +315,11 @@ impl Walk<'_> {
                 if self.collect.is_some() && n.starts_with('.') && child.starts_with("snap/") {
                     continue;
                 }
-                if name.eq_ignore_ascii_case("steamapps") && STEAM_PARTS.contains(&n.as_str()) {
+                // Proton's prefixes, and Steam's per-account folder
+                let proton = name.eq_ignore_ascii_case("steamapps") && n == "compatdata" || n == "userdata" && dir.join("steamapps").is_dir();
+                if self.collect.is_some() && from != From::Repo && proton {
+                    self.saves_only(&path, &child, depth + 1);
+                } else if name.eq_ignore_ascii_case("steamapps") && STEAM_PARTS.contains(&n.as_str()) {
                     let bytes = self.size(&path, &child, depth + 1);
                     self.add(&child, Kind::Download, From::Store, None, "Steam games: sign in to Steam and install them again");
                     if let Some(e) = self.items.get_mut(&(child.clone(), Kind::Download)) {
@@ -365,6 +390,10 @@ pub(crate) struct Listing {
     pub files: Vec<String>,
     /// private places beside them: (path, is a folder)
     pub withheld: Vec<(String, bool)>,
+    /// saved games and settings found in Wine prefixes, Proton's and Steam's folders
+    pub saves: Vec<String>,
+    /// those folders, and the size of what is not a save or a setting
+    pub rebuilt: Vec<(String, u64)>,
     /// folders that could not be read
     pub unread: Vec<String>,
     pub unreadable_names: u64,
@@ -397,7 +426,7 @@ pub(crate) fn plan_within(home: &Path, me: Option<&str>, private: &dyn Fn(&str) 
 
 fn walk(home: &Path, me: Option<&str>, private: &dyn Fn(&str) -> bool, deadline: Option<Instant>, collect: bool) -> Result<(Listing, bool)> {
     let meta = fs::metadata(home).with_context(|| format!("cannot read {}", home.display()))?;
-    let mut w = Walk { home, dev: meta.dev(), me, private, deadline, partial: false, items: BTreeMap::new(), collect: collect.then(Vec::new), withheld: Vec::new(), unread: Vec::new(), unreadable_names: 0 };
+    let mut w = Walk { home, dev: meta.dev(), me, private, deadline, partial: false, items: BTreeMap::new(), collect: collect.then(Vec::new), withheld: Vec::new(), unread: Vec::new(), unreadable_names: 0, saves: Vec::new(), rebuilt: Vec::new() };
     let mut top: Vec<PathBuf> = fs::read_dir(w.home)?.flatten().map(|e| e.path()).collect();
     top.sort();
     for path in top {
@@ -446,7 +475,7 @@ fn walk(home: &Path, me: Option<&str>, private: &dyn Fn(&str) -> bool, deadline:
         .map(|((path, kind), f)| Item { path, kind, bytes: f.bytes, why: f.why, from: f.from, changed: f.changed })
         .collect();
     out.sort_by(|a, b| a.kind.cmp(&b.kind).then(b.bytes.cmp(&a.bytes)).then(a.path.cmp(&b.path)));
-    Ok((Listing { items: out, files: w.collect.unwrap_or_default(), withheld: w.withheld, unread: w.unread, unreadable_names: w.unreadable_names }, w.partial))
+    Ok((Listing { items: out, files: w.collect.unwrap_or_default(), withheld: w.withheld, saves: w.saves, rebuilt: w.rebuilt, unread: w.unread, unreadable_names: w.unreadable_names }, w.partial))
 }
 
 impl Walk<'_> {
