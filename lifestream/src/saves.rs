@@ -21,7 +21,7 @@ pub(crate) const GAMES_DIR: &str = "Restored game saves";
 /// Extensions that mean a saved game wherever they are met.
 const SAVE_EXT: &[&str] = &["sav", "save", "sl2", "ess", "fos", "rpgsave", "rvdata2", "srm", "savegame", "gci", "mcr", "mcd", "ps2", "dsv", "sgm"];
 /// Folders named for what they hold.
-const SAVE_DIRS: &[&str] = &["save", "saves", "saved", "saved games", "savegames", "save games", "savegame", "savedata", "save_data", "savedgames", "memcards", "savestates", "sstates"];
+pub(crate) const SAVE_DIRS: &[&str] = &["save", "saves", "saved", "saved games", "savegames", "save games", "savegame", "savedata", "save_data", "savedgames", "memcards", "savestates", "sstates"];
 /// Settings beside a save folder.
 const SETTINGS_EXT: &[&str] = &["ini", "cfg", "conf", "json", "xml", "toml", "txt", "settings"];
 
@@ -61,14 +61,15 @@ pub(crate) fn save_file(name: &str) -> bool {
     SAVE_EXT.contains(&ext(&name.to_ascii_lowercase()))
 }
 
-/// A folder of programs' leavings: caches, logs, crash dumps, web engines.
+/// A folder of programs' leavings: caches, logs, crash dumps, web engines and their browsing history.
 fn junk_dir(name: &str) -> bool {
-    matches!(
+    // anything named for a cache, unless it says it holds saves too
+    (name.ends_with("cache") && !name.contains("save")) || name.starts_with("webcache") || matches!(
         name,
         "temp" | "tmp" | "cache" | "caches" | ".cache" | "code cache" | "gpucache" | "grshadercache" | "shadercache" | "shader cache" | "d3dscache" | "dxcache" | "glcache"
             | "nv_cache" | "inetcache" | "temporary internet files" | "crashdumps" | "crashes" | "crashreports" | "crash reports" | "crashpad" | "logs" | "log" | "webcache"
             | "cef" | "cefcache" | "htmlcache" | "service worker" | "blob_storage" | "local storage" | "session storage" | "package cache" | "dxvk" | "vkd3d"
-            | "analytics" | "archivedevents" | "thumbnails" | "node_modules" | ".git"
+            | "analytics" | "archivedevents" | "thumbnails" | "node_modules" | ".git" | "wine_gecko" | "ebwebview" | "webview2" | "qtwebengine" | "cefsharp"
     )
 }
 
@@ -146,6 +147,10 @@ pub(crate) fn in_prefix(inside: &str) -> bool {
     if !lower.starts_with("drive_c/users/") || junk_file(name) || sign_in(&lower) {
         return false;
     }
+    // Windows' own browsing history and cookies, right in a user's folder
+    if dirs.get(3).is_some_and(|d| matches!(*d, "history" | "cookies")) {
+        return false;
+    }
     let mut saved = false;
     !dirs.iter().enumerate().any(|(i, d)| {
         saved |= *d == "saved games";
@@ -208,7 +213,7 @@ impl Walk<'_> {
                 let l = inside.to_ascii_lowercase();
                 in_prefix(inside)
                     || (l == "user.reg" && registry_is_save(&self.home.join(&rel)))
-                    || (l.starts_with("drive_c/") && !l.starts_with("drive_c/windows/") && !sign_in(&l) && (save_file(name) || l.split('/').rev().skip(1).any(|d| SAVE_DIRS.contains(&d)) && !junk_file(&lower)))
+                    || (l.starts_with("drive_c/") && !l.starts_with("drive_c/windows/") && !sign_in(&l) && (save_file(name) || l.split('/').rev().skip(1).any(|d| SAVE_DIRS.contains(&d)) && !junk_file(&lower) && !l.split('/').rev().skip(1).any(junk_dir)))
             }
             Mode::Userdata(root) => {
                 // <account>/<game>/…, and of <account>/config only the shortcuts the person added and their pictures
@@ -401,6 +406,7 @@ mod tests {
             format!("{user}/AppData/Roaming/EldenThing/123/ER0000.sl2"),
             format!("{user}/Documents/My Games/Title/settings.ini"),
             format!("{user}/Saved Games/Microsoft Games/Title/slot1"),
+            format!("{user}/AppData/Local/Game/SaveCache/state.bin"),
             format!("{pfx}/drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/savegames/a/1.save"),
             format!("{pfx}/user.reg"),
             format!("{steam}/userdata/999/123/remote/slot.bin"),
@@ -427,6 +433,11 @@ mod tests {
             format!("{pfx}/drive_c/Program Files/Game/game.exe"),
             format!("{pfx}/drive_c/Program Files/Game/data.pak"),
             format!("{user}/AppData/Local/Temp/x.dat"),
+            format!("{user}/AppData/Local/Game/ShaderCache/a.bin"),
+            format!("{user}/AppData/Local/Game/Saved/webcache_4430/Cookies.bin"),
+            format!("{user}/AppData/Local/wine_gecko/Profiles/x/places.sqlite"),
+            format!("{user}/AppData/Local/Game/EBWebView/Default/History"),
+            format!("{user}/History/History.IE5/index.dat"),
             format!("{user}/AppData/Local/Microsoft/Windows/x.dat"),
             format!("{user}/AppData/Local/Game/Logs/Player.log"),
             format!("{user}/AppData/Local/Game/crash.dmp"),

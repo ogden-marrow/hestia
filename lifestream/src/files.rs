@@ -68,7 +68,7 @@ pub(crate) const REBUILT: &[&str] = &["target", "node_modules", ".venv", "venv",
 /// Whole folders that a store or package manager brings back.
 const STORES: &[(&str, &str)] = &[("SteamLibrary", "Steam games: sign in to Steam and install them again")];
 /// Parts of a Steam library anywhere that Steam brings back (saved games are in `compatdata` and `userdata`, not here).
-const STEAM_PARTS: &[&str] = &["common", "downloading", "shadercache", "temp", "workshop"];
+const STEAM_PARTS: &[&str] = &["common", "downloading", "music", "shadercache", "temp", "workshop"];
 /// `~/snap` holds what snap apps saved, not the apps.
 const SNAP: &str = "Data your snap apps saved: installing the apps again does not bring it back";
 const DOWNLOADED: &[(&str, &str)] = &[
