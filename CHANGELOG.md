@@ -4,6 +4,8 @@ All notable changes. Dates are 2026-11-11 unless noted. This project has not cut
 
 ## Unreleased
 
+- **Fixed:** saving your files or an automatic backup could stop with "index.lock: File exists" when something else was looking at your home repository at that moment. Hestia now waits for it, and the app's own status check no longer takes that lock.
+
 - **See your folder plan as a tree** (#369): Library, **Tree** shows the folders of `tree.toml` nested, each with the rule that fills it in plain words and how many files it holds now, with the inboxes and what is not filed yet above. Folders collapse, and **Open** shows one on the Folders screen. A view only: rules are still changed on the Rules screen.
 - **Fixed:** the "not looked into" page of `lifestream describe` was mostly folders from caches and downloaded packages whose names merely say "secret" or "token". They are now one line per top folder, with a count. They are still never opened.
 - **Fixed:** after a couple of updates, `git push` or `git pull` in your home repository could fail with "not found": it remembered Hestia by the folder of one build. It now uses the path that stays, and an already stale one is repaired on the next update.
