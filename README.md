@@ -92,7 +92,8 @@ dnf for. The layout and the precedence rules are in [`lifestream/README.md`](lif
 `lifestream files save` keeps what would be lost with this drive in your home repository: text files as they are, the
 rest encrypted on your computer and attached to the repository's releases. Run `lifestream files setup` once, in a
 terminal, to choose the passphrase that protects them, then `lifestream files save` to see what would be saved and
-`lifestream files save --yes` to save it. **Without the passphrase the encrypted files cannot be opened.** Restoring on a
+`lifestream files save --yes` to save it. Saved games are found in hidden folders too, and `--list FILE` names every
+file. **Without the passphrase the encrypted files cannot be opened.** Restoring on a
 new computer takes your GitHub sign-in and that passphrase. Downloads, installers and games are listed rather than
 copied, and sign-in stores, keyrings, browser profiles and key folders are never sent. There is no screen for it yet; the
 details are in [`lifestream/README.md`](lifestream/README.md).

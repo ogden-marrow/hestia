@@ -289,6 +289,15 @@ impl<'a> Work<'a> {
         Ok(w)
     }
 
+    /// Drop the objects written here (not those borrowed), to keep the folder small.
+    pub(crate) fn forget_objects(&self) {
+        for e in fs::read_dir(self.repo.join("objects")).into_iter().flatten().flatten() {
+            if e.file_name().len() == 2 {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
     /// Why this path (inside the folder) is never sent, judged by its name alone.
     fn refused(&self, inner: &str) -> Option<&'static str> {
         let full = format!("{}/{inner}", self.rel);

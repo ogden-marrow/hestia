@@ -386,6 +386,9 @@ enum FilesCmd {
         /// for the dry run: your GitHub user name, as in `plan`
         #[arg(long)]
         me: Option<String>,
+        /// for the dry run: write every file it would send, and everything it would not, to this new file
+        #[arg(long, conflicts_with = "yes")]
+        list: Option<PathBuf>,
         /// send; without this nothing is created or sent
         #[arg(long)]
         yes: bool,
@@ -774,10 +777,10 @@ fn run() -> Result<()> {
             let home = home_or_env(home)?;
             files_run(&mut out, share, |out, c| lifestream::save::setup(out, c, &home))
         }
-        Cmd::Files { cmd: FilesCmd::Save { home, share, me, yes } } => {
+        Cmd::Files { cmd: FilesCmd::Save { home, share, me, list, yes } } => {
             let mut out = std::io::stdout();
             if !yes {
-                return lifestream::save::dry_run(&mut out, &home_or_env(home)?, me.as_deref());
+                return lifestream::save::dry_run(&mut out, &home_or_env(home)?, me.as_deref(), list.as_deref());
             }
             let share = share.or_else(|| home.as_ref().map(|h| h.join(".local/share")));
             let home = home_or_env(home)?;
