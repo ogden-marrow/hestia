@@ -389,7 +389,7 @@ fn holds(dir: &Path, h: &HistoryEntry, bundle: Option<&Path>) -> bool {
     let repo = Repo(dir.to_path_buf());
     let has = |sha: &str| repo.text(&["cat-file", "-e", &format!("{sha}^{{object}}")]).is_ok();
     let carried = bundle.and_then(|b| b.to_str()).map(|b| repo.text(&["bundle", "list-heads", b]));
-    h.commit.as_deref().is_none_or(&has)
+    h.commit.as_deref().is_none_or(has)
         && match carried {
             None => true,
             Some(Ok(list)) => list.lines().filter(|l| !l.contains("refs/heads/hestia-saved/head-")).filter_map(|l| l.split(' ').next()).all(has),
