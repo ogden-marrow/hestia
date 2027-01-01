@@ -7,7 +7,7 @@
 //!  * **Written down, not sent** ([`sort_out`]): what is easy to get again: program and game folders, game mods, and
 //!    what a browser says it came from. What only the person has is kept even inside such a folder. When unsure, it is sent.
 
-use crate::{appdata, coverage, deny, excerpt, push, secrets};
+use crate::{appdata, coverage, deny, excerpt, push, saves, secrets};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::CString;
 use std::fs;
@@ -522,10 +522,16 @@ pub(crate) fn sort_out(home: &Path, loose: Vec<String>, keep: &dyn Fn(&str) -> b
     }).collect();
     let addresses = source_addresses(home, &candidates);
     for rel in candidates {
-        let Some(url) = addresses.get(rel).filter(|u| fetched(rel, u)) else { continue };
+        let how = match addresses.get(rel) {
+            Some(url) if fetched(rel, url) => format!("Download it again from {url}"),
+            // the browser says it came from where the person keeps their own things
+            Some(_) => continue,
+            None if release_archive(home, rel) => format!("A released tool: download {} again from its maker", last(rel)),
+            None => continue,
+        };
         let Some((key, i)) = all.get_key_value(rel) else { continue };
         gone.insert(key);
-        left.insert(rel.to_string(), Left { bytes: i.size, how: format!("Download it again from {url}") });
+        left.insert(rel.to_string(), Left { bytes: i.size, how });
         // unpacked beside it: only files that are in it, by name and size, and not changed since
         let lower = rel.to_ascii_lowercase();
         let Some(end) = ARCHIVE_ENDS.iter().find(|a| lower.ends_with(**a)) else { continue };
@@ -567,7 +573,70 @@ pub(crate) fn files_under(home: &Path, rel: &str, mine: &[String]) -> Vec<String
     out
 }
 
-/// In a folder left out as a whole (a game library, an unpacked release): what only the person has, and the size of the rest.
+/// So many files written within a few minutes of each other were installed or updated, not made by a person.
+const AT_ONCE: usize = 50;
+const MINUTES: i64 = 10 * 60;
+
+/// Was a file written at `mtime` written together with many others? `all` is every time in its game's folder, sorted.
+fn installed_with(all: &[i64], mtime: i64) -> bool {
+    all.partition_point(|t| *t <= mtime.saturating_add(MINUTES)) - all.partition_point(|t| *t < mtime.saturating_sub(MINUTES)) >= AT_ONCE
+}
+
+/// In a folder of Steam's games (`steamapps/common` and its like): saved games, and what was clearly made by the person;
+/// and the size of the rest. A game ships documents, design files and pictures of its own (skin templates, track data),
+/// so those count only when they were not written along with the rest of the game.
+pub(crate) fn theirs_in_games(home: &Path, dir: &str, mine: &[String], keep: &dyn Fn(&str) -> bool) -> (Vec<String>, u64) {
+    let mut games: BTreeMap<String, Vec<(String, u64, i64)>> = BTreeMap::new();
+    for rel in files_under(home, dir, mine) {
+        let Ok(m) = fs::symlink_metadata(home.join(&rel)) else { continue };
+        let inside = rel.strip_prefix(dir).unwrap_or(&rel).trim_start_matches('/');
+        let game = inside.split('/').next().unwrap_or(inside).to_string();
+        games.entry(game).or_default().push((rel, m.len(), m.mtime()));
+    }
+    let (mut kept, mut left) = (Vec::new(), 0);
+    for files in games.into_values() {
+        let mut times: Vec<i64> = files.iter().map(|(_, _, t)| *t).collect();
+        times.sort_unstable();
+        for (rel, size, mtime) in files {
+            let inside = rel.strip_prefix(dir).unwrap_or(&rel).trim_start_matches('/').to_lowercase();
+            let saved = saves::save_file(&inside) || inside.split('/').rev().skip(1).any(|d| saves::SAVE_DIRS.contains(&d));
+            let made = || !installed_with(&times, mtime) && theirs(&inside, Info { size, mtime, exec: false }, 0);
+            if keep(&rel) || saved || made() {
+                kept.push(rel);
+            } else {
+                left += size;
+            }
+        }
+    }
+    kept.sort();
+    (kept, left)
+}
+
+/// Tools whose releases their makers keep available.
+const TOOLS: &[&str] = &[
+    "ghidra", "openjdk", "jdk", "jre", "temurin", "ffdec", "jadx", "apktool", "dex2jar", "blender", "godot", "gradle", "apache-maven", "node", "go",
+    "cmake", "ninja", "llvm", "clang", "android-studio", "platform-tools", "commandlinetools", "ideaic", "ideaiu", "pycharm", "clion", "rider",
+    "webstorm", "eclipse", "arduino", "arduino-ide", "kicad", "freecad", "ffmpeg", "python", "ruby", "rust", "rustc", "zig", "julia", "dotnet-sdk",
+    "swift", "flutter", "ge-proton", "wine", "mingw", "esp-idf", "openocd", "qemu", "firefox", "tor-browser", "wireshark", "nmap", "hashcat",
+    "burpsuite", "binaryninja", "cutter", "rizin", "radare2", "x64dbg", "imhex", "autopsy", "sleuthkit", "scrcpy", "gimp", "inkscape", "audacity",
+    "krita", "prusaslicer", "orcaslicer", "retroarch", "dolphin", "pcsx2", "rpcs3", "ppsspp",
+];
+
+/// Is this a released tool's archive, kept where downloads are kept: a well-known name with a version, or the `_PUBLIC_`
+/// releases of Ghidra and its like?
+fn release_archive(home: &Path, rel: &str) -> bool {
+    let downloads = downloads(home);
+    let folders = rel.rsplit_once('/').map_or("", |(f, _)| f);
+    let kept_there = home.join(rel).starts_with(&downloads) || folders.split('/').any(|f| ["dl", "download", "downloads"].iter().any(|d| f.eq_ignore_ascii_case(d)));
+    let name = last(rel).to_ascii_lowercase();
+    let Some(stem) = ARCHIVE_ENDS.iter().find_map(|a| name.strip_suffix(a)) else { return false };
+    // 1.2, 26.3.0: digits on both sides of a dot
+    let versioned = stem.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+    let known = TOOLS.iter().any(|t| stem.strip_prefix(t).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic())));
+    kept_there && versioned && (known || stem.contains("_public")) && !THEIR_ARCHIVES.iter().any(|w| stem.contains(w))
+}
+
+/// In a folder left out as a whole (an unpacked release): what only the person has, and the size of the rest.
 pub(crate) fn theirs_in(home: &Path, dir: &str, mine: &[String], keep: &dyn Fn(&str) -> bool) -> (Vec<String>, u64) {
     let (mut kept, mut left) = (Vec::new(), 0);
     for rel in files_under(home, dir, mine) {
@@ -617,6 +686,53 @@ mod tests {
         ] {
             assert!(!fetched(rel, url), "{rel} from {url}");
         }
+    }
+
+    #[test]
+    fn released_tools_in_a_download_folder_are_told_from_the_persons_own_archives() {
+        let home = Path::new("/nowhere/home");
+        for rel in ["dl/ghidra_11.0.3_PUBLIC_20240410.zip", "stuff/dl/OpenJDK17U-jdk_x64_linux_hotspot_17.0.9_9.tar.gz", "Downloads/ffdec_26.3.0.zip", "Downloads/go1.22.3.linux-amd64.tar.gz", "dl/SomeExtension_2.1_PUBLIC_20240101.zip"] {
+            assert!(release_archive(home, rel), "{rel}");
+        }
+        for rel in [
+            "Documents/ffdec_26.3.0.zip", "dl/ffdec.zip", "dl/my-app-1.0.0-linux-x86_64.tar.gz", "dl/gopher_1.2.zip", "dl/node_backup_2.1.zip",
+            "dl/holiday 2024.06.01.zip", "dl/ffdec_26.3.0.txt",
+        ] {
+            assert!(!release_archive(home, rel), "{rel}");
+        }
+    }
+
+    #[test]
+    fn in_a_steam_game_only_saves_and_what_the_person_made_are_theirs() {
+        let home = std::env::temp_dir().join(format!("hestia-game-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let game = "lib/steamapps/common/Racer";
+        let installed = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 24 * 60 * 60);
+        let put = |rel: String, shipped: bool| {
+            let p = home.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "x").unwrap();
+            if shipped {
+                fs::File::options().write(true).open(&p).unwrap().set_modified(installed).unwrap();
+            }
+        };
+        // what the game installed all at once, design files and pictures of its own among it
+        for i in 0..60 {
+            put(format!("{game}/content/tracks/t{i}/ai/fast_lane.ai"), true);
+        }
+        for f in ["sdk/dev/skin_template.psd", "content/replays/demo.rpl", "ui/save_icon.png", "userdata/default.ini"] {
+            put(format!("{game}/{f}"), true);
+        }
+        // saves, however they are dated, and what was made since
+        let theirs = ["Saves/career.dat", "content/quick.sav", "sdk/dev/my_skin.psd", "screenshots/lap.png", "content/replays/mine.rpl"];
+        for (i, f) in theirs.iter().enumerate() {
+            put(format!("{game}/{f}"), i < 2);
+        }
+        let (kept, left) = theirs_in_games(&home, "lib/steamapps/common", &[], &|_| false);
+        let mut want: Vec<String> = theirs.iter().map(|f| format!("{game}/{f}")).collect();
+        want.sort();
+        assert_eq!((kept, left), (want, 64));
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

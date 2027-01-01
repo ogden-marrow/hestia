@@ -1200,6 +1200,15 @@ fn game_saves_are_saved_encrypted_and_mods_and_windows_files_are_left() {
     }
     w.put("Downloads/BigMod/loader.dll", &binary("MARK-gone-mod-dll", 900));
     w.put("Downloads/BigMod/readme.txt", b"MARK-gone-readme\n");
+    // an installed game's own design files, soundtracks, and a tool's release kept in a download folder
+    let installed = SystemTime::now() - std::time::Duration::from_secs(90 * 24 * 60 * 60);
+    for i in 0..60 {
+        let rel = format!("SteamLibrary/steamapps/common/Racer/tracks/t{i}/fast_lane.ai");
+        w.put(&rel, b"MARK-gone-track\n");
+        fs::File::options().write(true).open(w.home.join(rel)).unwrap().set_modified(installed).unwrap();
+    }
+    w.put("SteamLibrary/steamapps/music/Title/01.mp3", &binary("MARK-gone-soundtrack", 700));
+    w.put("dl/ffdec_26.3.0.zip", &binary("MARK-gone-tool", 800));
     // the person's own game-looking work is kept
     for rel in ["a.dds", "b.dds", "c.dds", "art.psd"] {
         w.put(&format!("Downloads/skin/{rel}"), &binary("MARK-skin", 500));
@@ -1236,7 +1245,7 @@ fn game_saves_are_saved_encrypted_and_mods_and_windows_files_are_left() {
             assert!(!has(&pushed, &mark), "{mark} lies readable");
         }
     }
-    for gone in ["MARK-gone-registry", "MARK-gone-windows", "MARK-gone-log", "MARK-gone-launcher", "MARK-gone-version", "MARK-gone-users", "MARK-gone-localconfig", "MARK-gone-token-in-file", "MARK-gone-mod", "MARK-gone-readme"] {
+    for gone in ["MARK-gone-registry", "MARK-gone-windows", "MARK-gone-log", "MARK-gone-launcher", "MARK-gone-version", "MARK-gone-users", "MARK-gone-localconfig", "MARK-gone-token-in-file", "MARK-gone-mod", "MARK-gone-readme", "MARK-gone-track", "MARK-gone-soundtrack", "MARK-gone-tool"] {
         assert!(!has(&pushed, gone) && !has(&opened, gone), "{gone} was sent");
     }
 

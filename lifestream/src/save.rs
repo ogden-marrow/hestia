@@ -205,7 +205,11 @@ fn gather(home: &Path, me: Option<&str>, scratch: &Path) -> Result<Gathered> {
             // a folder named like a release that holds sources may be the person's own: when unsure it is saved
             (From::Unpacked, Kind::Download) if worth::own_project(home, &path) => loose.extend(worth::files_under(home, &path, &mine)),
             (From::Unpacked | From::Store, Kind::Download) => {
-                let (theirs, bytes) = worth::theirs_in(home, &path, &mine, &kept);
+                let (theirs, bytes) = match item.from {
+                    // what Steam installed: the game's own files are not the person's, whatever their type
+                    From::Store => worth::theirs_in_games(home, &path, &mine, &kept),
+                    _ => worth::theirs_in(home, &path, &mine, &kept),
+                };
                 loose.extend(theirs);
                 g.again.insert(path, left(bytes, item.why));
             }

@@ -432,13 +432,15 @@ and `<folder>.unsent.bundle`.
 **Saved games.** Looked for in hidden folders too: Steam's Proton folders (`compatdata`) and `userdata` in every library
 inside your home folder, other Wine prefixes, and native, Flatpak and snap games under `.local/share`, `.config`,
 `.var/app` and the like. Of a Wine or Proton folder only the users' data, saves and settings are taken, not Windows'
-files, programs, caches, logs or crash dumps. From other hidden folders: save files, folders named for saves, the
+files, programs, caches, embedded browsers' profiles, logs or crash dumps. From other hidden folders: save files, folders named for saves, the
 settings beside them, and the known places of common engines and emulators. Launcher and store sign-ins and tokens are
 never taken. A Steam library outside your home folder or on another drive is named in the dry run, not saved. Restoring
 never writes into a hidden folder: copy saves from `Restored game saves/` (the same folders, without the leading dots) to
 where the game wants them.
 
-**Not saved, only listed.** Installers and disk images; program and game installation folders wherever they are; game mods,
+**Not saved, only listed.** Installers and disk images; release archives of well-known tools in a download folder;
+Steam's games and soundtracks (from a game's folder only saves, and screenshots, replays and design files that were not
+written along with the game); program and game installation folders wherever they are; game mods,
 and folders in Downloads that are mostly game data; Windows programs inside Wine or Proton; files a browser says it downloaded (archives, programs, models and the like, never
 pictures, video or documents), and what was unpacked from such an archive. Saved games, screenshots, recordings,
 documents, design files and your own projects are kept even inside such a folder, and so is whatever Hestia is not sure
